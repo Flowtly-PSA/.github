@@ -6,6 +6,25 @@ We combine modern software engineering, AI-driven insights, and a strong product
 
 ---
 
+## Flowtly websites
+
+| Language | Website | Language | Website |
+| --- | --- | --- | --- |
+| Français | [flowtly.fr](https://flowtly.fr/) | Deutsch | [flowtly.de](https://flowtly.de/) |
+| English | [flowtly.eu](https://flowtly.eu/) | Polski | [flowtly.pl](https://flowtly.pl/) |
+| Español | [flowtly.es](https://flowtly.es/) | Italiano | [flowtly.it](https://flowtly.it/) |
+| Nederlands | [flowtly.nl](https://flowtly.nl/) | Svenska | [flowtly.se](https://flowtly.se/) |
+| Português | [flowtly.eu/pt](https://flowtly.eu/pt) | Dansk | [flowtly.eu/da](https://flowtly.eu/da) |
+| Română | [flowtly.eu/ro](https://flowtly.eu/ro) | Українська | [flowtly.eu/uk](https://flowtly.eu/uk) |
+
+## Developer resources
+
+- [Developer platform](https://flowtly.eu/developer-platform)
+- [API documentation](https://flowtly.eu/developer-platform/api)
+- [MCP documentation](https://flowtly.eu/developer-platform/mcp)
+
+---
+
 ## 🚀 What We Do
 
 At Flowtly, we focus on:
@@ -52,15 +71,7 @@ If you’re interested in:
 - Product-driven development  
 - Working at the intersection of **automation, AI, and UX**
 
-👉 **Check out our open roles:**  
-**https://flowtly.com/career**
-
----
-
-## 🔗 Learn More
-
-- 🌐 Website: https://flowtly.com  
-- 💼 Careers: https://flowtly.com/careers  
+[See careers at Flowtly](https://flowtly.eu/careers)
 
 ---
 

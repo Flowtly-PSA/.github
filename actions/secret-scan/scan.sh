@@ -38,19 +38,21 @@ fi
 tar -xzf "$work/gitleaks.tar.gz" -C "$work" gitleaks
 
 # Exemptions come from the base commit: a change cannot clear itself.
-git show "$base:.gitleaksignore" > "$work/ignore" 2>/dev/null || true
+git show "$base:.gitleaksignore" 2>/dev/null | sed 's/[[:space:]]*$//' > "$work/ignore" || true
 git show "$base:.gitleaks.toml" > "$work/config.toml" 2>/dev/null ||
   printf '[extend]\nuseDefault = true\n' > "$work/config.toml"
 
 # The checkout belongs to the change, and its .gitattributes and .gitleaksignore would count there.
 # This empty repository borrows only the objects.
 objects=$(git rev-parse --path-format=absolute --git-path objects)
-git init --quiet --bare "$work/repo"
-echo "$objects" > "$work/repo/objects/info/alternates"
 cd "$work"
-# Nor does a git setting or the language of the runner count: with color.ui=always gitleaks sees no diff.
+# Nor does a git setting, a git template or the language of the runner count: with color.ui=always
+# gitleaks sees no diff.
 unset "${!GIT_CONFIG_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null LC_ALL=C
+git init --quiet --bare --template= repo
+mkdir -p repo/objects/info
+echo "$objects" > repo/objects/info/alternates
 
 # One more commit holds what lands on the base: a secret can appear only when commits come together.
 # Exit 1 is a merge conflict, and the tree is there all the same.
@@ -78,12 +80,15 @@ git -C repo log --raw -c --no-renames --no-abbrev --format='commit %H' "$base..$
       sub(/^:+/, ""); k = int(split($1, f, " ") / 2)
       for (i = 1; i <= k; i++) if (f[i] != "000000") {
         side = commit (i < k ? " parent " i : " new")
-        tree[side] = tree[side] "M " f[i] " " f[k + i] " " $2 "\n"
+        file[side, ++files[side]] = "M " f[i] " " f[k + i] " " $2
       }
     }
     END {
-      for (side in tree)
-        printf "commit refs/whole/%d\ncommitter s <s> 0 +0000\ndata %d\n%s\n%s\n", ++n, length(side), side, tree[side]
+      for (side in files) {
+        printf "commit refs/whole/%d\ncommitter s <s> 0 +0000\ndata %d\n%s\n", ++n, length(side), side
+        for (i = 1; i <= files[side]; i++) print file[side, i]
+        print ""
+      }
     }' |
   git -C repo fast-import --quiet ||
   fail 'The scan itself failed: git could not read the changed files.'

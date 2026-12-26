@@ -1,5 +1,8 @@
 # Reusable workflows
 
+The shared checks (secret scan, pull request title and body) are actions, not workflows:
+see [actions/README.md](actions/README.md).
+
 Two reusable workflows live in `.github/workflows/` here. Every setting is in the reusable file; a
 repository adopts one by adding the small caller below. Auto-merge defaults to the isolated
 self-hosted `ci-control-merge` pool; stale-PR maintenance keeps the `general` pool. GitHub-hosted

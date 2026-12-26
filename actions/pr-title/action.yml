@@ -1,0 +1,10 @@
+name: Pull request title
+description: Refuses a title that is no Conventional Commit, and commits with an AI author line.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: python3 "$GITHUB_ACTION_PATH/check.py"

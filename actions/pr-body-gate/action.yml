@@ -1,0 +1,15 @@
+name: Pull request body gate
+description: Refuses a bug fix that does not record why the bug got through.
+inputs:
+  extra-fields:
+    description: More fields the body of a fix must carry, one name per line.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        EXTRA_FIELDS: ${{ inputs.extra-fields }}
+      run: python3 "$GITHUB_ACTION_PATH/gate.py"

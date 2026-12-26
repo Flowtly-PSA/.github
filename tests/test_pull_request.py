@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 ACTIONS = Path(__file__).resolve().parents[1] / "actions"
 ESCAPE = "Escape: no test exercised the empty list, so the crash shipped unseen."
-CASE = "Reporter case: a manager without a team, with one entry across midnight."
+CASE = "Reporter case: a guest account that opens an empty album with a shared link."
 WAIVER = "No regression test: the fault only shows against the live third party system."
 TEST_FILE = ["tests/test_list.py"]
 
@@ -33,9 +33,11 @@ class Api(BaseHTTPRequestHandler):
             query = {k: int(v[0]) for k, v in parse_qs(url.query).items()}
             end = query["page"] * query["per_page"]
             answer = lists[url.path[len(root):]][end - query["per_page"]:end]
+        data = json.dumps(answer).encode()
         self.send_response(200)
+        self.send_header("Content-Length", str(len(data) + pr.get("missing_bytes", 0)))
         self.end_headers()
-        self.wfile.write(json.dumps(answer).encode())
+        self.wfile.write(data)
 
     def log_message(self, *args):
         pass
@@ -80,6 +82,7 @@ class CannotLook:
     def test_unreadable_pull_request_is_red(self):
         self.assertRed("could not be read", env={"GH_TOKEN": "wrong"})
         self.assertRed("could not be read", env={"GITHUB_API_URL": "http://127.0.0.1:1"})
+        self.assertRed("could not be read", missing_bytes=9)
 
     def test_list_that_github_cuts_short_is_red(self):
         self.assertRed("1 of 300", commit_count=300)
@@ -103,6 +106,7 @@ class Title(CannotLook, PullRequest):
     def test_ai_author_in_any_commit_is_red(self):
         for line in ("Co-Authored-By: Claude <noreply@anthropic.com>",
                      "co-authored-by: Copilot <copilot@example.com>", "Claude-Session: 1",
+                     "  Co-authored-by: Copilot <copilot@example.com>",
                      "\U0001F916 Generated with [Claude Code](https://example.com)"):
             with self.subTest(line):
                 commits = ["fix: y"] * 120 + [f"feat: x\n\nWhy.\n\n{line}"]

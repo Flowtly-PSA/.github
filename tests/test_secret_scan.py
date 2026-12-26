@@ -1,4 +1,5 @@
 """Runs actions/secret-scan/scan.sh against small repositories built here, with the real scanner."""
+import contextlib
 import os
 import shutil
 import subprocess
@@ -43,7 +44,7 @@ class SecretScan(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def scan(self, base=None, head="HEAD", cwd=None, **env):
-        run = subprocess.run([str(SCAN)], cwd=cwd or self.repo, capture_output=True, text=True,
+        run = subprocess.run([str(SCAN)], cwd=cwd or self.repo, capture_output=True, encoding="utf-8",
                              env={**os.environ, "HOME": HOME, "BASE_COMMIT": self.base if base is None else base,
                                   "HEAD_COMMIT": head, **env})
         self.output = run.stdout + run.stderr
@@ -90,6 +91,16 @@ class SecretScan(unittest.TestCase):
         self.commit({".gitattributes": "*.txt -diff\n", "app.txt": f"token = {FAKE}\n"})
         self.assertRefused(SECRET_LINE)
 
+    def test_file_that_git_takes_for_binary_is_scanned(self):
+        self.commit({"app.txt": f"token = {FAKE}\n\0"})
+        self.assertRefused(SECRET_LINE)
+
+    def test_secret_moved_out_of_a_skipped_path_is_red(self):
+        self.commit({"yarn.lock": f"token = {FAKE}\n"})  # gitleaks skips lock files
+        self.git("mv", "yarn.lock", "app.txt")
+        self.commit({})
+        self.assertRefused(SECRET_LINE)
+
     def test_inline_allow_comment_does_not_exempt(self):
         self.commit({"app.txt": f"token = {FAKE} # gitleaks:allow\n"})
         self.assertRefused(SECRET_LINE)
@@ -105,6 +116,10 @@ class SecretScan(unittest.TestCase):
         self.commit({name: "KEY=\n" for name in [
             ".env.example", "app/.env.dist", "prod.tfvars.sample", "x-key.json.template"]})
         self.assertGreen()
+
+    def test_file_name_cannot_start_a_line_in_the_log(self):
+        self.commit({"a\r::warning::b\n::warning::c.txt": f"token = {FAKE}\n"})
+        self.assertRefused("a?::warning::b?::warning::c.txt:github-pat:1")
 
     def test_editing_a_tracked_credential_file_name_is_green(self):
         self.base = self.commit({"conf/x-key.json": "{}\n"})
@@ -155,6 +170,16 @@ class SecretScan(unittest.TestCase):
         self.git("clone", "-q", "--depth=1", f"file://{self.repo}", str(self.dir / "shallow"))
         self.assertRed("::error::This is not a full clone", cwd=self.dir / "shallow", base="HEAD")
 
+    def test_merge_of_more_than_two_parents_is_red(self):
+        sides = []
+        for side in ("one", "two"):
+            self.git("checkout", "-q", "-b", side, self.base)
+            sides.append(self.commit({f"{side}.txt": "hello\n"}))
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "octopus", *sides)
+        self.assertEqual(len(self.git("log", "-1", "--format=%P").split()), 3)
+        self.assertRed("::error::A merge commit with more than two parents")
+
     def test_unreadable_commit_is_red(self):
         # gitleaks itself exits 0 when git fails underneath it.
         self.commit({"app.txt": "hello\n"})
@@ -169,17 +194,28 @@ class SecretScan(unittest.TestCase):
 
     def test_scanner_that_does_not_arrive_is_red(self):
         self.commit({"app.txt": "hello\n"})
-        for name, body in {"no download": "exit 22", "wrong bytes": 'echo wrong > "$out"'}.items():
-            with self.subTest(name):
-                bin_dir = self.dir / name.replace(" ", "-")
-                bin_dir.mkdir()
-                curl = bin_dir / "curl"
-                curl.write_text('#!/bin/bash\ntouch "$0.called"\nwhile [ "$1" != -o ]; do shift; done\n'
-                                f'out=$2\n{body}\n')
-                curl.chmod(0o755)
-                self.assertRed("::error::gitleaks could not be downloaded",
-                               HOME=str(bin_dir), PATH=f"{bin_dir}:{os.environ['PATH']}")
-                self.assertTrue((bin_dir / "curl.called").exists())
+        for body in ("exit 22", 'echo wrong > "$out"'):
+            with self.subTest(body), self.curl(body) as path:
+                self.assertRed("::error::gitleaks could not be downloaded", HOME=str(self.dir), PATH=path)
+
+    def test_cache_that_cannot_be_written_does_no_harm(self):
+        self.scan()  # fills the shared cache
+        self.commit({"app.txt": "hello\n"})
+        no_home = self.dir / "file"
+        no_home.touch()
+        with self.curl(f'cp "{HOME}"/.cache/gitleaks-*.tar.gz "$out"') as path:
+            self.assertGreen(HOME=str(no_home), PATH=path)
+
+    @contextlib.contextmanager
+    def curl(self, body):
+        """A PATH whose curl runs `body` with the wanted file in $out, and proof that it was called."""
+        with tempfile.TemporaryDirectory(dir=self.dir) as bin_dir:
+            curl = Path(bin_dir, "curl")
+            curl.write_text('#!/bin/bash\ntouch "$0.called"\nwhile [ "$1" != -o ]; do shift; done\n'
+                            f'out=$2\n{body}\n')
+            curl.chmod(0o755)
+            yield f"{bin_dir}:{os.environ['PATH']}"
+            self.assertTrue(Path(bin_dir, "curl.called").exists())
 
 
 if __name__ == "__main__":

@@ -17,6 +17,9 @@ base=$(commit "$BASE_COMMIT") || fail 'The base commit is not in this clone, so 
 head=$(commit "$HEAD_COMMIT") || fail 'The head commit is not in this clone, so there is nothing to scan.'
 [ "$(git rev-list --count "$base..$head")" -gt 0 ] ||
   fail 'There is no commit between base and head, so nothing was scanned.'
+# Git shows no diff for such a merge, and no error either.
+[ "$(git rev-list --count --min-parents=3 "$base..$head")" = 0 ] ||
+  fail 'A merge commit with more than two parents cannot be scanned. Merge one branch at a time.'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -30,9 +33,7 @@ if ! verified "$work/gitleaks.tar.gz"; then
       "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_x64.tar.gz" &&
     verified "$work/gitleaks.tar.gz"; } ||
     fail 'gitleaks could not be downloaded with the expected checksum, so nothing was scanned.'
-  mkdir -p "$HOME/.cache"
-  cp "$work/gitleaks.tar.gz" "$cache.$$"
-  mv "$cache.$$" "$cache"
+  { mkdir -p "$HOME/.cache" && cp "$work/gitleaks.tar.gz" "$cache.$$" && mv "$cache.$$" "$cache"; } 2>/dev/null || true
 fi
 tar -xzf "$work/gitleaks.tar.gz" -C "$work" gitleaks
 
@@ -58,9 +59,10 @@ git -C repo -c core.quotePath=false log --remerge-diff --no-renames --diff-filte
   fail 'The scan itself failed: git could not read the commits.'
 sort -u names | sed 's/$/:credential-file-name:1/' | grep -vxFf ignore > found || [ $? = 1 ]
 
-printf '%s' '{{ range . }}{{ .File | replace "\n" "?" }}:{{ .RuleID }}:{{ .StartLine }}  in {{ .Commit }}{{ "\n" }}{{ end }}' > template
+printf '%s' '{{ range . }}{{ .File | replace "\n" "?" | replace "\r" "?" }}:{{ .RuleID }}:{{ .StartLine }}  in {{ .Commit }}{{ "\n" }}{{ end }}' > template
 status=0
-./gitleaks git repo --log-opts="--remerge-diff $base..$head" --config=config.toml \
+# Git leaves out what it takes for binary and what only moved. Neither may hide a secret.
+./gitleaks git repo --log-opts="--remerge-diff --text --no-renames $base..$head" --config=config.toml \
   --gitleaks-ignore-path=ignore --ignore-gitleaks-allow --no-banner --log-level=error --exit-code=99 \
   --report-format=template --report-template=template --report-path=secrets 2> errors || status=$?
 # gitleaks exits 0 when git fails underneath it, and says so only on stderr.

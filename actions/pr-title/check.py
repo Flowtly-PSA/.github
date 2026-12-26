@@ -8,7 +8,7 @@ import pull_request  # noqa: E402
 
 TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert"
 AI_AUTHOR = re.compile(
-    r"^co-authored-by:.*\b(claude|anthropic|copilot|codex|openai|gemini|cursor)\b"
+    r"^[ \t]*co-authored-by:.*\b(claude|anthropic|copilot|codex|openai|gemini|cursor)\b"
     r"|^claude-session:|^\W*generated with \[?claude code", re.IGNORECASE | re.MULTILINE)
 
 pr = pull_request.read()

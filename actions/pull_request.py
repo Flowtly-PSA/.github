@@ -1,4 +1,5 @@
 """Reads the pull request of this run from the API: a re-run replays the old event, the API is live."""
+import http.client
 import itertools
 import json
 import os
@@ -21,7 +22,7 @@ def _get(path=""):
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         finish([f"The pull request could not be read ({error}), so nothing was checked."])
 
 

@@ -48,6 +48,9 @@ objects=$(git rev-parse --path-format=absolute --git-path objects)
 git init --quiet --bare "$work/repo"
 echo "$objects" > "$work/repo/objects/info/alternates"
 cd "$work"
+# Nor does a git setting or the language of the runner count: with color.ui=always gitleaks sees no diff.
+unset "${!GIT_CONFIG_@}"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null LC_ALL=C
 
 # One more commit holds what lands on the base: a secret can appear only when commits come together.
 # Exit 1 is a merge conflict, and the tree is there all the same.
@@ -66,20 +69,49 @@ git -C repo -c core.quotePath=false log --remerge-diff --no-renames --diff-filte
   fail 'The scan itself failed: git could not read the commits.'
 sort -u names | sed 's/$/:credential-file-name:1/' | grep -vxFf ignore > found || [ $? = 1 ]
 
-printf '%s' '{{ range . }}{{ .File | replace "\n" "?" | replace "\r" "?" }}:{{ .RuleID }}:{{ .StartLine }}  in {{ .Commit }}{{ "\n" }}{{ end }}' > template
+# A key can be completed by a line that shows nothing alone. So each file a commit changes is also read
+# whole, as that commit has it (new) and as each parent had it, both as commits of their own in refs/whole.
+git -C repo log --raw -c --no-renames --no-abbrev --format='commit %H' "$base..$head" "$result" |
+  awk -F '\t' '
+    /^commit / { commit = substr($0, 8) }
+    /^:/ {
+      sub(/^:+/, ""); k = int(split($1, f, " ") / 2)
+      for (i = 1; i <= k; i++) if (f[i] != "000000") {
+        side = commit (i < k ? " parent " i : " new")
+        tree[side] = tree[side] "M " f[i] " " f[k + i] " " $2 "\n"
+      }
+    }
+    END {
+      for (side in tree)
+        printf "commit refs/whole/%d\ncommitter s <s> 0 +0000\ndata %d\n%s\n%s\n", ++n, length(side), side, tree[side]
+    }' |
+  git -C repo fast-import --quiet ||
+  fail 'The scan itself failed: git could not read the changed files.'
+git -C repo log --glob=refs/whole --format='%H %s' > whole
+
+printf '%s' '{{ range . }}{{ .Commit }} {{ sha256sum .Secret }} {{ .File | replace "\n" "?" | replace "\r" "?" }}:{{ .RuleID }}:{{ .StartLine }}{{ "\n" }}{{ end }}' > template
 status=0
 # Git leaves out what it takes for binary and what only moved. Neither may hide a secret.
-./gitleaks git repo --log-opts="--remerge-diff --text --no-renames $base..$head $result" --config=config.toml \
-  --gitleaks-ignore-path=ignore --ignore-gitleaks-allow --no-banner --log-level=error --exit-code=99 \
+./gitleaks git repo --log-opts="--remerge-diff --text --no-renames $base..$head $result --glob=refs/whole" \
+  --config=config.toml --ignore-gitleaks-allow --no-banner --log-level=error --exit-code=99 \
   --report-format=template --report-template=template --report-path=secrets 2> errors || status=$?
 # gitleaks exits 0 when git fails underneath it, and says so only on stderr.
 if [ -s errors ] || { [ "$status" != 0 ] && [ "$status" != 99 ]; }; then
   cat errors
   fail 'The scan itself failed. That is not a finding, and nothing is known to be clean.'
 fi
-if [ "$status" = 0 ] && [ ! -s found ]; then
+# Every finding on an added line counts, and in a whole file only what no parent had.
+awk '
+  read == 0 { exempt[$0]; next }
+  read == 1 { of[$1] = $2; side[$1] = $3; next }
+  { where = substr($0, length($1 $2) + 3); key = of[$1] " " $2 " " where; sub(/[0-9]+$/, "", key) }
+  read == 2 { if (side[$1] == "parent") had[key]; next }
+  side[$1] != "parent" && !(key in had) && !(where in exempt) {
+    line = where "  in " (of[$1] ? of[$1] : $1); if (!said[line]++) print line
+  }' ignore read=1 whole read=2 secrets read=3 secrets >> found
+if [ ! -s found ]; then
   echo 'No secret and no credential file name in the new commits.'
   exit 0
 fi
-sed "s/^/- /; s/  in $result\$/  in the merged result/" found secrets
+sed "s/^/- /; s/  in $result\$/  in the merged result/" found
 fail 'This change adds a secret or a credential file name, listed above as file:rule:line. Revoke a real value: a pushed commit stays readable. A false alarm needs that line in .gitleaksignore on the base branch first.'

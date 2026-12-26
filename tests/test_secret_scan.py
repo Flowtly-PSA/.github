@@ -1,0 +1,186 @@
+"""Runs actions/secret-scan/scan.sh against small repositories built here, with the real scanner."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCAN = Path(__file__).resolve().parents[1] / "actions/secret-scan/scan.sh"
+# Shaped like a token and never one: put together here so that the tree holds no match.
+FAKE = "gh" + "p_" + "zyxwvutsrqponmlkjihgfedcba" + "0123456789"
+SECRET_LINE = "app.txt:github-pat:1"
+NAME_LINE = "conf/x-key.json:credential-file-name:1"
+ALLOW_ALL = "[extend]\nuseDefault = true\n[[allowlists]]\npaths = ['''app\\.txt''']\n"
+
+HOME = tempfile.mkdtemp()  # shared, so the scanner is downloaded once
+unittest.addModuleCleanup(shutil.rmtree, HOME)
+
+
+class SecretScan(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.repo = self.dir / "repo"
+        self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.dir)
+        self.base = self.commit({"readme.txt": "hello\n"})
+
+    def git(self, *args, cwd=None):
+        who = {f"GIT_{r}_{k}": v for r in ("AUTHOR", "COMMITTER")
+               for k, v in (("NAME", "test"), ("EMAIL", "test@example.com"))}
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, env={**os.environ, **who},
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files, remove=()):
+        for name, text in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        for name in remove:
+            (self.repo / name).unlink()
+        self.git("add", "--all", "--force")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
+        return self.git("rev-parse", "HEAD")
+
+    def scan(self, base=None, head="HEAD", cwd=None, **env):
+        run = subprocess.run([str(SCAN)], cwd=cwd or self.repo, capture_output=True, text=True,
+                             env={**os.environ, "HOME": HOME, "BASE_COMMIT": self.base if base is None else base,
+                                  "HEAD_COMMIT": head, **env})
+        self.output = run.stdout + run.stderr
+        self.assertNotIn(FAKE, self.output)
+        return run.returncode
+
+    def assertGreen(self, **kw):
+        self.assertEqual(self.scan(**kw), 0, self.output)
+
+    def assertRed(self, *said, **kw):
+        self.assertEqual(self.scan(**kw), 1, self.output)
+        for text in said:
+            self.assertIn(text, self.output)
+
+    def assertRefused(self, *lines):
+        self.assertRed("::error::This change adds a secret or a credential file name", *lines)
+
+    # What it refuses
+
+    def test_clean_change_is_green(self):
+        self.commit({"app.txt": "hello\n"})
+        self.assertGreen()
+
+    def test_planted_secret_is_red(self):
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        self.assertRefused(SECRET_LINE)
+
+    def test_secret_removed_by_a_later_commit_is_red(self):
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        self.commit({}, remove=["app.txt"])
+        self.assertRefused(SECRET_LINE)
+
+    def test_secret_and_name_added_only_by_a_merge_commit_are_red(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit({"topic.txt": "t\n"})
+        self.git("checkout", "-q", "main")
+        self.base = self.commit({"main.txt": "m\n"})
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-commit", "main")
+        self.commit({"app.txt": f"token = {FAKE}\n", "conf/x-key.json": "{}\n"})
+        self.assertRefused(SECRET_LINE, NAME_LINE)
+
+    def test_change_cannot_hide_a_file_from_the_diff(self):
+        self.commit({".gitattributes": "*.txt -diff\n", "app.txt": f"token = {FAKE}\n"})
+        self.assertRefused(SECRET_LINE)
+
+    def test_inline_allow_comment_does_not_exempt(self):
+        self.commit({"app.txt": f"token = {FAKE} # gitleaks:allow\n"})
+        self.assertRefused(SECRET_LINE)
+
+    def test_credential_file_names_are_red(self):
+        names = [".env", "app/.env.production", "infra/prod.tfvars", "conf/x-key.json",
+                 "gcp-credentials-prod.json", "android/keystore.properties", "home/.gcloud/config",
+                 "conf/żółć-key.json"]
+        self.commit({name: "{}\n" for name in names})
+        self.assertRefused(*[f"{name}:credential-file-name:1" for name in names])
+
+    def test_placeholder_file_names_are_green(self):
+        self.commit({name: "KEY=\n" for name in [
+            ".env.example", "app/.env.dist", "prod.tfvars.sample", "x-key.json.template"]})
+        self.assertGreen()
+
+    def test_editing_a_tracked_credential_file_name_is_green(self):
+        self.base = self.commit({"conf/x-key.json": "{}\n"})
+        self.commit({"conf/x-key.json": "{ }\n"})
+        self.assertGreen()
+
+    # Exemptions
+
+    EXEMPTIONS = {
+        "list": (SECRET_LINE, {"app.txt": f"token = {FAKE}\n"}, {".gitleaksignore": SECRET_LINE + "\n"}),
+        "config": (SECRET_LINE, {"app.txt": f"token = {FAKE}\n"}, {".gitleaks.toml": ALLOW_ALL}),
+        "name": (NAME_LINE, {"conf/x-key.json": "{}\n"},
+                 {".gitleaksignore": f"# test key\n\n{NAME_LINE}\n"}),
+    }
+
+    def test_exemption_added_by_the_change_is_red(self):
+        for name, (line, files, exemption) in self.EXEMPTIONS.items():
+            with self.subTest(name):
+                self.git("checkout", "-q", "-B", "topic", self.base)
+                self.commit({**files, **exemption})
+                self.assertRefused(line)
+
+    def test_exemption_on_the_base_is_green(self):
+        start = self.base
+        for name, (_, files, exemption) in self.EXEMPTIONS.items():
+            with self.subTest(name):
+                self.git("checkout", "-q", "-B", "topic", start)
+                self.base = self.commit(exemption)
+                self.commit(files)
+                self.assertGreen()
+
+    # Red when it could not look
+
+    def test_missing_base_is_red(self):
+        self.commit({"app.txt": "hello\n"})
+        for base in ("", "0" * 40):
+            with self.subTest(base):
+                self.assertRed("::error::The base commit is not in this clone", base=base)
+
+    def test_missing_head_is_red(self):
+        self.assertRed("::error::The head commit is not in this clone", head="0" * 40)
+
+    def test_range_without_commits_is_red(self):
+        self.assertRed("::error::There is no commit between base and head", head=self.base)
+
+    def test_shallow_clone_is_red(self):
+        self.commit({"app.txt": "hello\n"})
+        self.git("clone", "-q", "--depth=1", f"file://{self.repo}", str(self.dir / "shallow"))
+        self.assertRed("::error::This is not a full clone", cwd=self.dir / "shallow", base="HEAD")
+
+    def test_unreadable_commit_is_red(self):
+        # gitleaks itself exits 0 when git fails underneath it.
+        self.commit({"app.txt": "hello\n"})
+        blob = self.git("rev-parse", "HEAD:app.txt")
+        (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.assertRed("::error::The scan itself failed")
+
+    def test_broken_config_on_the_base_is_red(self):
+        self.base = self.commit({".gitleaks.toml": "[[[\n"})
+        self.commit({"app.txt": "hello\n"})
+        self.assertRed("::error::The scan itself failed")
+
+    def test_scanner_that_does_not_arrive_is_red(self):
+        self.commit({"app.txt": "hello\n"})
+        for name, body in {"no download": "exit 22", "wrong bytes": 'echo wrong > "$out"'}.items():
+            with self.subTest(name):
+                bin_dir = self.dir / name.replace(" ", "-")
+                bin_dir.mkdir()
+                curl = bin_dir / "curl"
+                curl.write_text('#!/bin/bash\ntouch "$0.called"\nwhile [ "$1" != -o ]; do shift; done\n'
+                                f'out=$2\n{body}\n')
+                curl.chmod(0o755)
+                self.assertRed("::error::gitleaks could not be downloaded",
+                               HOME=str(bin_dir), PATH=f"{bin_dir}:{os.environ['PATH']}")
+                self.assertTrue((bin_dir / "curl.called").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

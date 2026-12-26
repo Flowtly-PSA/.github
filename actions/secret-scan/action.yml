@@ -1,0 +1,17 @@
+name: Secret scan
+description: Refuses commits that add a secret or a file named like a credential.
+inputs:
+  base:
+    description: Commit to compare with. Exemptions are read from it.
+    default: ${{ github.event.pull_request.base.sha || github.event.before }}
+  head:
+    description: Last commit to scan.
+    default: ${{ github.event.pull_request.head.sha || github.event.after }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BASE_COMMIT: ${{ inputs.base }}
+        HEAD_COMMIT: ${{ inputs.head }}
+      run: '"$GITHUB_ACTION_PATH/scan.sh"'

@@ -1,0 +1,56 @@
+# Tests the shared checks in actions/: first on repositories and pull requests made up at run time,
+# then through `uses:` on this pull request itself.
+name: Shared checks self-test
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fixtures:
+    name: Fixtures
+    # This repository is public: its code must never run on the org's own runners.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck actions/*/*.sh
+      - run: python3 -m unittest discover -s tests -v
+
+  this-pull-request:
+    name: This pull request
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./actions/secret-scan
+      - uses: ./actions/pr-title
+      - uses: ./actions/pr-body-gate
+      - name: Commit a fake secret, built from parts
+        run: |
+          printf 'token = %s%s\n' ghp _zyxwvutsrqponmlkjihgfedcba0123456789 > planted.txt
+          git add planted.txt
+          git -c user.name=test -c user.email=test@example.com commit --quiet -m planted
+      - id: planted
+        continue-on-error: true
+        uses: ./actions/secret-scan
+        with:
+          base: HEAD^
+          head: HEAD
+      - name: The fake secret was refused
+        if: steps.planted.outcome != 'failure'
+        run: exit 1

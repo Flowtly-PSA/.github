@@ -44,7 +44,7 @@ class SecretScan(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def scan(self, base=None, head="HEAD", cwd=None, **env):
-        run = subprocess.run([str(SCAN)], cwd=cwd or self.repo, capture_output=True, encoding="utf-8",
+        run = subprocess.run([str(SCAN)], cwd=cwd or self.repo, capture_output=True, encoding="utf-8", errors="replace",
                              env={**os.environ, "HOME": HOME, "BASE_COMMIT": self.base if base is None else base,
                                   "HEAD_COMMIT": head, **env})
         self.output = run.stdout + run.stderr
@@ -87,6 +87,17 @@ class SecretScan(unittest.TestCase):
         self.commit({"app.txt": f"token = {FAKE}\n", "conf/x-key.json": "{}\n"})
         self.assertRefused(SECRET_LINE, NAME_LINE)
 
+    def test_merge_that_brings_an_old_secret_from_the_base_is_green(self):
+        lines = "".join(f"line {n}\n" for n in range(20))
+        self.commit({"both.txt": lines})
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit({"both.txt": lines + "topic\n"})
+        self.git("checkout", "-q", "main")
+        self.base = self.commit({"app.txt": f"token = {FAKE}\n", "both.txt": f"token = {FAKE}\n{lines}"})
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertGreen()
+
     def test_change_cannot_hide_a_file_from_the_diff(self):
         self.commit({".gitattributes": "*.txt -diff\n", "app.txt": f"token = {FAKE}\n"})
         self.assertRefused(SECRET_LINE)
@@ -123,6 +134,57 @@ class SecretScan(unittest.TestCase):
         self.commit({"app.txt": begin + "Zm9vYmFy" * 12 + "\n" + end})
         self.assertRefused("app.txt:private-key:1  in the merged result")
 
+    def test_key_filled_in_between_lines_that_were_there_is_red(self):
+        begin, end = ("-----{} RSA PRIVATE".format(word) + " KEY-----\n" for word in ("BEGIN", "END"))
+        old = f"token = {FAKE}\n"
+        self.base = self.commit({"żółć.txt": old + begin + "REPLACE_ME\n" + end})
+        self.commit({"żółć.txt": "moved\n" + old + begin + "REPLACE_ME\n" + end})
+        self.assertGreen()
+        filled = self.commit({"żółć.txt": old + begin + "Zm9vYmFy" * 12 + "\n" + end})
+        self.commit({}, remove=["żółć.txt"])
+        self.assertRefused(f"żółć.txt:private-key:2  in {filled}")
+        self.assertNotIn("github-pat", self.output)
+
+    def test_key_put_in_place_of_another_is_red(self):
+        begin, end = ("-----{} RSA PRIVATE".format(word) + " KEY-----\n" for word in ("BEGIN", "END"))
+        self.base = self.commit({"app.txt": begin + "ZHVtbXkh" * 12 + "\n" + end})
+        self.commit({"app.txt": begin + "Zm9vYmFy" * 12 + "\n" + end})
+        self.assertRefused("app.txt:private-key:1")
+
+    def test_key_that_only_a_merge_completes_is_red(self):
+        begin, end = ("-----{} RSA PRIVATE".format(word) + " KEY-----\n" for word in ("BEGIN", "END"))
+        body = "Zm9vYmFy" * 12
+        self.commit({"app.txt": f"{begin}REPLACE_ME\n{end}", "sides.txt": "1\n2\n3\nREPLACE_ME\n4\n5\n6\n"})
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit({"topic.txt": "t\n"})
+        self.git("checkout", "-q", "main")
+        self.base = self.commit({"main.txt": "m\n"})
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-commit", "main")
+        merge = self.commit({"app.txt": f"{begin}{body}\n{end}"})
+        self.commit({}, remove=["app.txt"])
+        with self.subTest("in the merge commit, gone after it"):
+            self.assertRefused(f"app.txt:private-key:1  in {merge}")
+        with self.subTest("half on each side"):
+            self.git("checkout", "-q", "-b", "body", self.base)
+            self.commit({"sides.txt": f"1\n2\n3\n{body}\n4\n5\n6\n"})
+            self.git("checkout", "-q", "main")
+            markers = self.commit({"sides.txt": f"{begin}1\n2\n3\nREPLACE_ME\n4\n5\n6\n{end}"})
+            self.assertRefused("sides.txt:private-key:1  in the merged result", base=markers, head="body")
+
+    def test_git_settings_of_the_runner_hide_nothing(self):
+        config = self.dir / "gitconfig"
+        config.write_text("[color]\n\tui = always\n")
+        template = self.dir / "template"
+        template.mkdir()
+        shutil.copy(config, template / "config")
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        for env in ({"GIT_CONFIG_GLOBAL": str(config)}, {"GIT_CONFIG_SYSTEM": str(config)},
+                    {"GIT_TEMPLATE_DIR": str(template)},
+                    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "color.ui", "GIT_CONFIG_VALUE_0": "always"}):
+            with self.subTest(env):
+                self.assertRefused(SECRET_LINE, **env)
+
     def test_change_that_conflicts_with_the_base_is_scanned(self):
         self.git("checkout", "-q", "-b", "topic")
         self.commit({"readme.txt": "topic\n"})
@@ -144,6 +206,12 @@ class SecretScan(unittest.TestCase):
         self.commit({name: "{}\n" for name in names})
         self.assertRefused(*[f"{name}:credential-file-name:1" for name in names])
 
+    def test_credential_file_name_that_is_not_utf_8_is_red(self):
+        with open(os.fsencode(self.repo) + b"/\xb3-key.json", "w") as file:
+            file.write("{}\n")
+        self.commit({})
+        self.assertRefused("-key.json:credential-file-name:1", LC_ALL="C.UTF-8")
+
     def test_placeholder_file_names_are_green(self):
         self.commit({name: "KEY=\n" for name in [
             ".env.example", "app/.env.dist", "prod.tfvars.sample", "x-key.json.template"]})
@@ -161,7 +229,7 @@ class SecretScan(unittest.TestCase):
     # Exemptions
 
     EXEMPTIONS = {
-        "list": (SECRET_LINE, {"app.txt": f"token = {FAKE}\n"}, {".gitleaksignore": SECRET_LINE + "\n"}),
+        "list": (SECRET_LINE, {"app.txt": f"token = {FAKE}\n"}, {".gitleaksignore": SECRET_LINE + " \r\n"}),
         "config": (SECRET_LINE, {"app.txt": f"token = {FAKE}\n"}, {".gitleaks.toml": ALLOW_ALL}),
         "name": (NAME_LINE, {"conf/x-key.json": "{}\n"},
                  {".gitleaksignore": f"# test key\n\n{NAME_LINE}\n"}),

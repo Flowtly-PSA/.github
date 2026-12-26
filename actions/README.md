@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: Flowtly-PSA/.github/actions/secret-scan@checks-v1
+      - uses: Flowtly-PSA/.github/actions/secret-scan@checks-v2
 ```
 
 ```yaml
@@ -44,8 +44,8 @@ jobs:
     runs-on: ubuntu-latest # in a private repository: the labels of your own runner
     timeout-minutes: 5
     steps:
-      - uses: Flowtly-PSA/.github/actions/pr-title@checks-v1
-      - uses: Flowtly-PSA/.github/actions/pr-body-gate@checks-v1
+      - uses: Flowtly-PSA/.github/actions/pr-title@checks-v2
+      - uses: Flowtly-PSA/.github/actions/pr-body-gate@checks-v2
 ```
 
 Keep `edited` in the list: it is the only event when a title, a body or the base branch changes. Without
@@ -61,7 +61,8 @@ Looks at every commit of the pull request, or of the push when called on `push`,
 the base branch together. It does not look at the rest of the tree. Any other event, `workflow_dispatch`
 included, is red unless you pass `base` and `head`, so leave those triggers out. It refuses:
 
-- a secret that [gitleaks](https://github.com/gitleaks/gitleaks) finds, also when a later commit removes it;
+- a secret that [gitleaks](https://github.com/gitleaks/gitleaks) finds, also when a later commit removes it
+  or when a line that was there before is needed to see it, as in a private key;
 - a new file named `.env`, `.env.*`, `*.tfvars`, `*-key.json`, `*credentials*.json` or
   `keystore.properties`, or anything under `.gcloud/`. Names ending in `.example`, `.dist`, `.sample` or
   `.template` are fine, and so is an edit to a file that is already there;

@@ -49,9 +49,16 @@ git init --quiet --bare "$work/repo"
 echo "$objects" > "$work/repo/objects/info/alternates"
 cd "$work"
 
+# One more commit holds what lands on the base: a secret can appear only when commits come together.
+# Exit 1 is a merge conflict, and the tree is there all the same.
+tree=$(git -C repo merge-tree --write-tree --no-messages --name-only "$base" "$head") || [ $? = 1 ] ||
+  fail 'The scan itself failed: git could not merge head into base.'
+result=$(git -C repo -c user.name=scan -c user.email=scan@localhost \
+  commit-tree "${tree%%$'\n'*}" -p "$base" -m result)
+
 # --remerge-diff shows what a merge commit adds by itself; plain `git log` shows nothing for one.
 git -C repo -c core.quotePath=false log --remerge-diff --no-renames --diff-filter=A --name-only --format= \
-  "$base..$head" -- \
+  "$base..$head" "$result" -- \
   ':(glob)**/.env' ':(glob)**/.env.*' ':(glob)**/*.tfvars' ':(glob)**/*-key.json' \
   ':(glob)**/*credentials*.json' ':(glob)**/keystore.properties' ':(glob)**/.gcloud/**' \
   ':(exclude,glob)**/*.example' ':(exclude,glob)**/*.dist' \
@@ -62,7 +69,7 @@ sort -u names | sed 's/$/:credential-file-name:1/' | grep -vxFf ignore > found |
 printf '%s' '{{ range . }}{{ .File | replace "\n" "?" | replace "\r" "?" }}:{{ .RuleID }}:{{ .StartLine }}  in {{ .Commit }}{{ "\n" }}{{ end }}' > template
 status=0
 # Git leaves out what it takes for binary and what only moved. Neither may hide a secret.
-./gitleaks git repo --log-opts="--remerge-diff --text --no-renames $base..$head" --config=config.toml \
+./gitleaks git repo --log-opts="--remerge-diff --text --no-renames $base..$head $result" --config=config.toml \
   --gitleaks-ignore-path=ignore --ignore-gitleaks-allow --no-banner --log-level=error --exit-code=99 \
   --report-format=template --report-template=template --report-path=secrets 2> errors || status=$?
 # gitleaks exits 0 when git fails underneath it, and says so only on stderr.
@@ -74,5 +81,5 @@ if [ "$status" = 0 ] && [ ! -s found ]; then
   echo 'No secret and no credential file name in the new commits.'
   exit 0
 fi
-sed 's/^/- /' found secrets
+sed "s/^/- /; s/  in $result\$/  in the merged result/" found secrets
 fail 'This change adds a secret or a credential file name, listed above as file:rule:line. Revoke a real value: a pushed commit stays readable. A false alarm needs that line in .gitleaksignore on the base branch first.'

@@ -1,7 +1,7 @@
 # Shared checks
 
 Three composite actions. Your repository names the job, so the name of a required check stays yours.
-They need a Linux x64 runner with bash, curl, Python 3 and git 2.35 or newer, and no secret. A check
+They need a Linux x64 runner with bash, curl, Python 3 and git 2.38 or newer, and no secret. A check
 that cannot look (no base commit, a shallow clone, a failed download, an API error) is red.
 
 ```yaml
@@ -57,9 +57,9 @@ request is red: skip that job for merges between long-lived branches.
 
 ## secret-scan
 
-Looks at every commit of the pull request, or of the push when called on `push`, and not at the rest of
-the tree. Any other event, `workflow_dispatch` included, is red unless you pass `base` and `head`, so leave
-those triggers out. It refuses:
+Looks at every commit of the pull request, or of the push when called on `push`, and at what they add to
+the base branch together. It does not look at the rest of the tree. Any other event, `workflow_dispatch`
+included, is red unless you pass `base` and `head`, so leave those triggers out. It refuses:
 
 - a secret that [gitleaks](https://github.com/gitleaks/gitleaks) finds, also when a later commit removes it;
 - a new file named `.env`, `.env.*`, `*.tfvars`, `*-key.json`, `*credentials*.json` or

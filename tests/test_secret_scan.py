@@ -59,8 +59,8 @@ class SecretScan(unittest.TestCase):
         for text in said:
             self.assertIn(text, self.output)
 
-    def assertRefused(self, *lines):
-        self.assertRed("::error::This change adds a secret or a credential file name", *lines)
+    def assertRefused(self, *lines, **kw):
+        self.assertRed("::error::This change adds a secret or a credential file name", *lines, **kw)
 
     # What it refuses
 
@@ -100,6 +100,38 @@ class SecretScan(unittest.TestCase):
         self.git("mv", "yarn.lock", "app.txt")
         self.commit({})
         self.assertRefused(SECRET_LINE)
+
+    def test_secret_that_a_merge_moves_out_of_a_skipped_path_is_red(self):
+        lines = "".join(f"line {n}\n" for n in range(20))
+        self.base = self.commit({"yarn.lock": lines})
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit({"yarn.lock": f"token = {FAKE}\n{lines}"})
+        self.git("checkout", "-q", "main")
+        self.git("mv", "yarn.lock", "app.txt")
+        renamed = self.commit({})
+        with self.subTest("the rename is on the base, not merged yet"):
+            self.assertRefused(SECRET_LINE + "  in the merged result", base=renamed, head="topic")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        with self.subTest("the merge is part of the change"):
+            self.assertRefused(SECRET_LINE + "  in the merged result")
+
+    def test_secret_put_together_by_two_commits_is_red(self):
+        begin, end = ("-----{} RSA PRIVATE".format(word) + " KEY-----\n" for word in ("BEGIN", "END"))
+        self.commit({"app.txt": begin + end})
+        self.assertGreen()
+        self.commit({"app.txt": begin + "Zm9vYmFy" * 12 + "\n" + end})
+        self.assertRefused("app.txt:private-key:1  in the merged result")
+
+    def test_change_that_conflicts_with_the_base_is_scanned(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.commit({"readme.txt": "topic\n"})
+        self.git("checkout", "-q", "main")
+        conflicting = self.commit({"readme.txt": "main\n"})
+        self.assertGreen(base=conflicting, head="topic")
+        self.git("checkout", "-q", "topic")
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        self.assertRefused(SECRET_LINE, base=conflicting, head="topic")
 
     def test_inline_allow_comment_does_not_exempt(self):
         self.commit({"app.txt": f"token = {FAKE} # gitleaks:allow\n"})

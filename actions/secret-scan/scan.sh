@@ -11,6 +11,7 @@ fail() { echo "::error::$1"; exit 1; }
 verified() { echo "$sha256  $1" | sha256sum --check --status 2>/dev/null; }
 commit() { git rev-parse --verify --quiet --end-of-options "$1^{commit}"; }
 
+unset GIT_SHALLOW_FILE # it would put other marks in place of the checkout's
 # A runner that stays can keep the shallow mark of an old commit that the server has dropped. Git stops
 # at a marked commit without a word, but lists it. So the history is whole when no mark is in it.
 [ "$(git rev-parse --is-shallow-repository)" = false ] ||
@@ -19,11 +20,6 @@ commit() { git rev-parse --verify --quiet --end-of-options "$1^{commit}"; }
   fail 'This is not a full clone. Run actions/checkout with fetch-depth: 0 before this action.'
 base=$(commit "$BASE_COMMIT") || fail 'The base commit is not in this clone, so there is nothing to compare with.'
 head=$(commit "$HEAD_COMMIT") || fail 'The head commit is not in this clone, so there is nothing to scan.'
-[ "$(git rev-list --count "$base..$head")" -gt 0 ] ||
-  fail 'There is no commit between base and head, so nothing was scanned.'
-# Git shows no diff for such a merge, and no error either.
-[ "$(git rev-list --count --min-parents=3 "$base..$head")" = 0 ] ||
-  fail 'A merge commit with more than two parents cannot be scanned. Merge one branch at a time.'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -57,6 +53,13 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null LC_ALL=C
 git init --quiet --bare --template= repo
 mkdir -p repo/objects/info
 echo "$objects" > repo/objects/info/alternates
+
+# Counted here, where no shallow mark and no replaced commit of the checkout can hide a parent.
+[ "$(git -C repo rev-list --count "$base..$head")" -gt 0 ] ||
+  fail 'There is no commit between base and head, so nothing was scanned.'
+# Git shows no diff for such a merge, and no error either.
+[ "$(git -C repo rev-list --count --min-parents=3 "$base..$head")" = 0 ] ||
+  fail 'A merge commit with more than two parents cannot be scanned. Merge one branch at a time.'
 
 # One more commit holds what lands on the base: a secret can appear only when commits come together.
 # Exit 1 is a merge conflict, and the tree is there all the same.

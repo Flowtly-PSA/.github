@@ -323,6 +323,17 @@ class SecretScan(unittest.TestCase):
             with self.subTest(f"{name} is missing"):
                 self.assertRed(self.NOT_FULL, cwd=kept, **{"head": clean, **commits})
 
+    def test_shallow_marks_named_by_the_environment_hide_nothing(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        side = self.commit({}, remove=["app.txt"])
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "side")
+        (self.repo / ".git/shallow").write_text("1" * 40 + "\n")
+        marks = self.dir / "marks"
+        marks.write_text(side + "\n")
+        self.assertRefused(SECRET_LINE, GIT_SHALLOW_FILE=str(marks))
+
     def test_merge_of_more_than_two_parents_is_red(self):
         sides = []
         for side in ("one", "two"):
@@ -332,6 +343,15 @@ class SecretScan(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", "octopus", *sides)
         self.assertEqual(len(self.git("log", "-1", "--format=%P").split()), 3)
         self.assertRed("::error::A merge commit with more than two parents")
+        with self.subTest("hidden by a mark that only git can read"):
+            (self.repo / ".git/shallow").write_text(self.git("rev-parse", "HEAD") + " x\n")
+            self.assertEqual(self.git("log", "-1", "--format=%P"), "")
+            self.assertRed("::error::A merge commit with more than two parents")
+            (self.repo / ".git/shallow").unlink()
+        with self.subTest("hidden by a replaced commit"):
+            self.git("replace", "--graft", "HEAD", self.base)
+            self.assertEqual(self.git("log", "-1", "--format=%P"), self.base)
+            self.assertRed("::error::A merge commit with more than two parents")
 
     def test_unreadable_commit_is_red(self):
         # gitleaks itself exits 0 when git fails underneath it.

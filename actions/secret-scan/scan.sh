@@ -11,7 +11,11 @@ fail() { echo "::error::$1"; exit 1; }
 verified() { echo "$sha256  $1" | sha256sum --check --status 2>/dev/null; }
 commit() { git rev-parse --verify --quiet --end-of-options "$1^{commit}"; }
 
+# A runner that stays can keep the shallow mark of an old commit that the server has dropped. Git stops
+# at a marked commit without a word, but lists it. So the history is whole when no mark is in it.
 [ "$(git rev-parse --is-shallow-repository)" = false ] ||
+  git rev-list --end-of-options "$BASE_COMMIT" "$HEAD_COMMIT" |
+    awk 'NR == FNR { mark[$0]; next } $0 in mark { cut = 1 } END { exit cut }' "$(git rev-parse --git-path shallow)" - ||
   fail 'This is not a full clone. Run actions/checkout with fetch-depth: 0 before this action.'
 base=$(commit "$BASE_COMMIT") || fail 'The base commit is not in this clone, so there is nothing to compare with.'
 head=$(commit "$HEAD_COMMIT") || fail 'The head commit is not in this clone, so there is nothing to scan.'

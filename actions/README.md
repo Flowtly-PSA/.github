@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: Flowtly-PSA/.github/actions/secret-scan@checks-v2
+      - uses: Flowtly-PSA/.github/actions/secret-scan@checks-v3
 ```
 
 ```yaml
@@ -45,8 +45,8 @@ jobs:
     runs-on: ubuntu-latest # in a private repository: the labels of your own runner
     timeout-minutes: 5
     steps:
-      - uses: Flowtly-PSA/.github/actions/pr-title@checks-v2
-      - uses: Flowtly-PSA/.github/actions/pr-body-gate@checks-v2
+      - uses: Flowtly-PSA/.github/actions/pr-title@checks-v3
+      - uses: Flowtly-PSA/.github/actions/pr-body-gate@checks-v3
 ```
 
 Keep `edited` in the list: it is the only event when a title, a body or the base branch changes. Without

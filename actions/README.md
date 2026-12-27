@@ -2,7 +2,8 @@
 
 Three composite actions. Your repository names the job, so the name of a required check stays yours.
 They need a Linux x64 runner with bash, curl, Python 3 and git 2.38 or newer, and no secret. A check
-that cannot look (no base commit, a shallow clone, a failed download, an API error) is red.
+that cannot look (no base commit, a history cut short by a shallow clone, a failed download, an API
+error) is red.
 
 ```yaml
 name: Secret scan

@@ -251,6 +251,15 @@ class SecretScan(unittest.TestCase):
                 self.commit(files)
                 self.assertGreen()
 
+    def test_exemption_in_a_commit_that_replaces_the_base_is_red(self):
+        self.git("checkout", "-q", "-b", "allows")
+        allows = self.commit({".gitleaks.toml": ALLOW_ALL})
+        self.git("checkout", "-q", "main")
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        self.git("replace", self.base, allows)
+        self.assertIn("allowlists", self.git("show", f"{self.base}:.gitleaks.toml"))
+        self.assertRefused(SECRET_LINE)
+
     # Red when it could not look
 
     def test_missing_base_is_red(self):
@@ -265,10 +274,74 @@ class SecretScan(unittest.TestCase):
     def test_range_without_commits_is_red(self):
         self.assertRed("::error::There is no commit between base and head", head=self.base)
 
+    NOT_FULL = "::error::This is not a full clone"
+
     def test_shallow_clone_is_red(self):
         self.commit({"app.txt": "hello\n"})
         self.git("clone", "-q", "--depth=1", f"file://{self.repo}", str(self.dir / "shallow"))
-        self.assertRed("::error::This is not a full clone", cwd=self.dir / "shallow", base="HEAD")
+        for base in ("HEAD", self.base):
+            with self.subTest(base):
+                self.assertRed(self.NOT_FULL, cwd=self.dir / "shallow", base=base)
+
+    def test_history_cut_between_base_and_head_is_red(self):
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        self.commit({}, remove=["app.txt"])
+        clone = self.dir / "cut"
+        self.git("clone", "-q", "--depth=1", f"file://{self.repo}", str(clone))
+        self.git("fetch", "-q", "--depth=1", "origin", f"{self.base}:refs/heads/base", cwd=clone)
+        self.assertEqual(self.git("rev-list", "--count", f"{self.base}..HEAD", cwd=clone), "1")  # of two
+        self.assertRed(self.NOT_FULL, cwd=clone)
+
+    def test_shallow_mark_anywhere_in_the_history_is_red(self):
+        old = self.base
+        self.git("checkout", "-q", "-b", "side")
+        side = self.commit({"side.txt": "s\n"})
+        self.git("checkout", "-q", "main")
+        self.base = self.commit({"main.txt": "m\n"})
+        self.git("checkout", "-q", "-b", "topic", old)
+        first = self.commit({"topic.txt": "t\n"})
+        self.git("merge", "-q", "--no-edit", "side")
+        self.assertGreen()
+        for name, marked in {"head": "HEAD", "first": first, "side": side, "base": self.base, "old": old}.items():
+            with self.subTest(name):
+                (self.repo / ".git/shallow").write_text(self.git("rev-parse", marked) + "\n")
+                self.assertRed(self.NOT_FULL)
+
+    def test_shallow_mark_left_by_an_earlier_job_does_not_count(self):
+        # A job fetched only the merge commit of another pull request. Once the server has dropped that
+        # commit, it cannot say that its history is there, and --unshallow leaves the mark.
+        self.git("checkout", "-q", "--detach")
+        self.commit({"other.txt": "o\n"})
+        self.git("update-ref", "refs/pull/1/merge", "HEAD")
+        kept = self.dir / "kept"
+        self.git("init", "-q", str(kept))
+        fetch = ("fetch", "-q", "--no-tags", "--prune")
+        self.git(*fetch, "--depth=1", f"file://{self.repo}", "+refs/pull/1/merge:refs/remotes/pull/1/merge", cwd=kept)
+        self.git("checkout", "-q", "main")
+        self.git("update-ref", "-d", "refs/pull/1/merge")
+        self.git("reflog", "expire", "--expire=now", "--all")
+        self.git("prune", "--expire=now")
+        self.commit({"app.txt": "hello\n"})
+        clean = self.git("rev-parse", "HEAD")
+        secret = self.commit({"app.txt": f"token = {FAKE}\n"})
+        self.git(*fetch, "--unshallow", f"file://{self.repo}", "+refs/heads/*:refs/remotes/origin/*", cwd=kept)
+        self.assertEqual(self.git("rev-parse", "--is-shallow-repository", cwd=kept), "true")
+        self.assertGreen(cwd=kept, head=clean)
+        self.assertRefused(SECRET_LINE, cwd=kept, head=secret)
+        for name, commits in {"base": {"base": "0" * 40}, "head": {"head": "0" * 40}}.items():
+            with self.subTest(f"{name} is missing"):
+                self.assertRed(self.NOT_FULL, cwd=kept, **{"head": clean, **commits})
+
+    def test_shallow_marks_named_by_the_environment_hide_nothing(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        side = self.commit({}, remove=["app.txt"])
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "side")
+        (self.repo / ".git/shallow").write_text("1" * 40 + "\n")
+        marks = self.dir / "marks"
+        marks.write_text(side + "\n")
+        self.assertRefused(SECRET_LINE, GIT_SHALLOW_FILE=str(marks))
 
     def test_merge_of_more_than_two_parents_is_red(self):
         sides = []
@@ -279,6 +352,15 @@ class SecretScan(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", "octopus", *sides)
         self.assertEqual(len(self.git("log", "-1", "--format=%P").split()), 3)
         self.assertRed("::error::A merge commit with more than two parents")
+        with self.subTest("hidden by a mark that only git can read"):
+            (self.repo / ".git/shallow").write_text(self.git("rev-parse", "HEAD") + " x\n")
+            self.assertEqual(self.git("log", "-1", "--format=%P"), "")
+            self.assertRed("::error::A merge commit with more than two parents")
+            (self.repo / ".git/shallow").unlink()
+        with self.subTest("hidden by a replaced commit"):
+            self.git("replace", "--graft", "HEAD", self.base)
+            self.assertEqual(self.git("log", "-1", "--format=%P"), self.base)
+            self.assertRed("::error::A merge commit with more than two parents")
 
     def test_unreadable_commit_is_red(self):
         # gitleaks itself exits 0 when git fails underneath it.

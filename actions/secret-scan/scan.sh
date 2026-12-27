@@ -11,7 +11,9 @@ fail() { echo "::error::$1"; exit 1; }
 verified() { echo "$sha256  $1" | sha256sum --check --status 2>/dev/null; }
 commit() { git rev-parse --verify --quiet --end-of-options "$1^{commit}"; }
 
-unset GIT_SHALLOW_FILE # it would put other marks in place of the checkout's
+# Git reads the marks of this checkout, and every commit as it is, not one put in its place by git replace.
+unset GIT_SHALLOW_FILE
+export GIT_NO_REPLACE_OBJECTS=1
 # A runner that stays can keep the shallow mark of an old commit that the server has dropped. Git stops
 # at a marked commit without a word, but lists it. So the history is whole when no mark is in it.
 [ "$(git rev-parse --is-shallow-repository)" = false ] ||
@@ -54,7 +56,7 @@ git init --quiet --bare --template= repo
 mkdir -p repo/objects/info
 echo "$objects" > repo/objects/info/alternates
 
-# Counted here, where no shallow mark and no replaced commit of the checkout can hide a parent.
+# Counted here, where no shallow mark of the checkout can hide a parent.
 [ "$(git -C repo rev-list --count "$base..$head")" -gt 0 ] ||
   fail 'There is no commit between base and head, so nothing was scanned.'
 # Git shows no diff for such a merge, and no error either.

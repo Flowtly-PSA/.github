@@ -251,6 +251,15 @@ class SecretScan(unittest.TestCase):
                 self.commit(files)
                 self.assertGreen()
 
+    def test_exemption_in_a_commit_that_replaces_the_base_is_red(self):
+        self.git("checkout", "-q", "-b", "allows")
+        allows = self.commit({".gitleaks.toml": ALLOW_ALL})
+        self.git("checkout", "-q", "main")
+        self.commit({"app.txt": f"token = {FAKE}\n"})
+        self.git("replace", self.base, allows)
+        self.assertIn("allowlists", self.git("show", f"{self.base}:.gitleaks.toml"))
+        self.assertRefused(SECRET_LINE)
+
     # Red when it could not look
 
     def test_missing_base_is_red(self):

@@ -263,6 +263,14 @@ jobs:
           # The wait can be long: arm only a pull request that is still open and ready.
           live=$(gh pr view "$PR_URL" --json state,isDraft,mergeStateStatus --jq '[.state, .isDraft, .mergeStateStatus] | map(tostring) | join(" ")')
           read -r state draft merge_state <<< "$live"
+          # Merged during the wait: auto-merge was already on when this run replaced another one. The
+          # replaced run is gone, so the step below has to follow this merge (flowtly-global#1205). It
+          # decides who merged and whether anything is due; a pull request closed unmerged stops here.
+          if [ "$state" = MERGED ]; then
+            echo "::notice::The pull request merged while this run waited for CI; checking whether a deploy is due."
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$state" != OPEN ] || [ "$draft" = true ]; then
             echo "::notice::Skipping auto-merge: the pull request is no longer open and ready ($state, draft $draft)."
             exit 0
@@ -338,7 +346,7 @@ jobs:
       # It never fails the job once the merge has happened. Anything it cannot decide is a warning, and
       # ~/bin/deploy-dispatch.sh on the fleet remains the backstop for a HEAD with no deploy run.
       - name: Deploy after the merge
-        if: steps.enable.outputs.enabled == 'true'
+        if: steps.enable.outputs.enabled == 'true' || steps.enable.outputs.merged == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

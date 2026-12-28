@@ -111,6 +111,8 @@ workflow the push would have run: CI workflows first, then the deploy-named ones
 (Flowtly-PSA/.github#14). A merge made with `GITHUB_TOKEN` creates no push run, so without this step
 the default branch moves and production does not (flowtly-orchestration#947). It waits only when a
 deploy-named workflow would run; a pull request that deploys nothing gets no dispatch at all.
+A push after auto-merge was switched on replaces the waiting run; when the pull request merges while
+the new run still waits for CI, that run does the dispatch.
 `workflow_dispatch` is exempt from that rule, so every workflow that runs on a push to the default
 branch, CI included, must declare `workflow_dispatch:` among its triggers. Without it, auto-merge still works and the run log carries
 a warning naming what is missing. The caller must grant `actions: write`: without it the job cannot

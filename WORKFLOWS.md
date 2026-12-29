@@ -75,7 +75,7 @@ with no workflow run is refused too. A red check refuses with a warning; a
 re-run that turns it green does not re-arm (no `pull_request` event fires), so push again or merge by
 hand. While any run on the head is unfinished (a superseded or late run counts), the job arms
 nothing (and disables auto-merge if an earlier head left it armed, as it does on a red check or no run), logs "Checks still running, will be run again" and ends with a successful step of that name.
-`auto-merge-rerun.sh` (flowtly-global `tools/`, called from the fleet's deploy-dispatch sweep) reruns
+`auto-merge-rerun.sh` (flowtly-global `tools/`, called from a fleet pass) reruns
 that one job, once per head and set of finished runs, when the pull request is still open, not a
 draft, on the same head, and the head's other runs have all finished at least 2 minutes ago. A run held
 unfinished for 6 hours (an approval gate) is called out in the log; nothing merges until it finishes. A
@@ -125,7 +125,8 @@ run, so without this step the default branch moves and production does not
 deploys nothing gets no dispatch at all. It waits for the merge (three looks, 10 seconds apart) only for a
 pull request that was CLEAN or HAS_HOOKS when armed, which merges within seconds. Any other state
 (BLOCKED on a review, BEHIND) merges later, when the job has ended, and nothing dispatches its deploy
-from here: the fleet's `deploy-dispatch-sweep.sh` is what starts it. A run that finds the pull request
+from here: `auto-merge-rerun.sh` reruns this job for a pull request merged in the last 24 hours
+that has no run at its merge commit, and that rerun does the dispatch. A run that finds the pull request
 already merged (a push replaced the run after the merge, or a rerun after it) does the dispatch.
 `workflow_dispatch` is exempt from that rule, so every workflow that runs on a push to the default
 branch, CI included, must declare `workflow_dispatch:` among its triggers. Without it, auto-merge still works and the run log carries

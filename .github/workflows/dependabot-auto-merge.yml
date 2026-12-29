@@ -383,7 +383,8 @@ jobs:
       # is the only thing guaranteed to be around when it happens.
       #
       # It never fails the job once the merge has happened. Anything it cannot decide is a warning, and
-      # ~/bin/deploy-dispatch.sh on the fleet remains the backstop for a HEAD with no deploy run.
+      # the fleet's auto-merge-rerun.sh reruns this job for a merge that landed later, and a rerun that
+      # finds the pull request merged dispatches the deploy (#33).
       # THE MARKER auto-merge-rerun.sh READS: a successful step of this name on the newest run means
       # "ended because checks were still running". The fleet reruns such a run once the head's other
       # runs have finished. Do not rename it without changing that script.
@@ -506,8 +507,8 @@ jobs:
           # Look for the merge, and wait for it only when it is about to land: a pull request that was
           # CLEAN when armed (or merged already) merges within seconds, so look up to three times, 10 seconds apart, and leave the rest of the step for the dispatch.
           # Any other state waits on something this job does not wait for (.github#27): its merge by
-          # GITHUB_TOKEN then starts no deploy, and the fleet's deploy-dispatch-sweep.sh is what
-          # starts it. A later push cancels this run (concurrency above).
+          # GITHUB_TOKEN then starts no deploy; the fleet's auto-merge-rerun.sh reruns this job after
+          # that merge, finds it merged and dispatches the deploy. A later push cancels this run (concurrency above).
           tries=1
           case "${ARMED_STATE:-}" in CLEAN|HAS_HOOKS) tries=3; echo "Looking for the merge for up to 20 seconds: it was $ARMED_STATE when armed." ;; esac
           merged_sha=""
@@ -521,7 +522,7 @@ jobs:
             [ "$i" -lt "$tries" ] && sleep 10
           done
           if [ -z "$merged_sha" ]; then
-            echo "::notice::Not merged yet, and this job does not wait longer; no deploy dispatched from here. The fleet's deploy-dispatch-sweep.sh covers a HEAD left without a deploy run."
+            echo "::notice::Not merged yet, and this job does not wait longer; no deploy dispatched from here. The fleet's auto-merge-rerun.sh reruns this job after the merge, and that run dispatches the deploy."
             exit 0
           fi
           # Only a GITHUB_TOKEN merge suppresses the push run. A person or a merge queue merging it

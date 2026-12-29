@@ -47,7 +47,7 @@ jobs:
           && !startsWith(github.event.pull_request.head.ref, 'promote/')
           && (github.event.action == 'converted_to_draft'
               || (github.event.pull_request.draft == false
-                  && github.event.pull_request.user.type != 'Bot')))
+                  )))
     # API-only work belongs on the restricted merge-control pool, not the general
     # runners whose checks this job awaits. These workers have gh, Python 3 and
     # PyYAML, and separate service memory/CPU limits.

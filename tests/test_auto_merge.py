@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -56,10 +57,10 @@ if args[:2] == ["pr", "view"]:
     if "merge_after" in world:
         state = "MERGED" if sleeps >= world["merge_after"] and (root / "merge_calls").exists() else "OPEN"
     else:
-        state = world["state"] if left.exists() else "OPEN"
+        state = world["state"]
     merged = state == "MERGED"
-    answer({"state": state, "isDraft": False, "autoMergeRequest": {}, "headRefOid": "head",
-            "mergeStateStatus": world["merge_state"] if "merge_state" in world else ("UNKNOWN" if left.exists() else "BLOCKED"),
+    answer({"state": state, "isDraft": False, "autoMergeRequest": {} if world.get("armed") else None, "baseRefName": world.get("base", "main"), "headRefOid": "head",
+            "mergeStateStatus": world.get("merge_state", "BLOCKED"),
             "mergedBy": {"login": world["by"]} if merged else None,
             "mergeCommit": {"oid": "merge"} if merged else None})
 if args[0] == "api":
@@ -67,10 +68,11 @@ if args[0] == "api":
     if path == "":
         answer({"allow_auto_merge": world.get("allow", True)})
     if path == "collaborators/author/permission": answer({"permission": "write"})
-    if path == "rules/branches/main": answer([])
-    if path == "branches/main":
+    if path.startswith("rules/branches/"): answer(world.get("rules", []) if path.endswith("/queue") else [])
+    if path.startswith("branches/"):
+        checks = ["ci"] if path == "branches/main" else []
         answer({"commit": {"sha": "merge"}, "protection": {"required_status_checks":
-                {"enforcement_level": "everyone", "contexts": ["ci"]}}})
+                {"enforcement_level": "everyone", "contexts": checks}}})
     if path == "actions/runs/1": answer({"workflow_id": 1})
     if path.startswith("actions/runs?head_sha=head&"):
         left.touch()
@@ -193,6 +195,38 @@ class ReplacedRun(unittest.TestCase):
         self.assertIn("a check on head did not pass", log)
         self.assertEqual(self.armed(), "")
 
+    def test_a_pull_request_merged_while_a_run_is_going_still_gets_its_deploy(self):
+        dispatched, log = self.run_job("MERGED", BOT, runs=[self.PASSED, self.RUNNING])
+        self.assertEqual(dispatched, ["ci.yml", "tag-release.yml"])
+        self.assertNotIn("will be run again", log)
+
+    def test_a_pull_request_retargeted_to_an_unprotected_base_is_not_armed(self):
+        _, log = self.run_job("OPEN", base="elsewhere")
+        self.assertIn("'elsewhere' has no required status check", log)
+        self.assertEqual(self.armed(), "")
+
+    def test_an_armed_pull_request_is_disarmed_when_the_new_head_is_not_green(self):
+        for world in ({"runs": [self.PASSED, self.RUNNING]}, {"runs": [{**self.PASSED, "conclusion": "failure"}]},
+                      {"runs": []}):
+            with self.subTest(world=world):
+                (self.dir / "merge_calls").unlink(missing_ok=True)
+                self.run_job("OPEN", armed=True, **world)
+                self.assertEqual(self.armed(), "pr merge --disable-auto https://example.invalid/7\n")
+
+    def test_a_pull_request_that_is_not_armed_is_not_disarmed(self):
+        self.run_job("OPEN", runs=[self.PASSED, self.RUNNING])
+        self.assertEqual(self.armed(), "")
+
+    def test_a_run_held_for_hours_is_called_out(self):
+        held = {**self.RUNNING, "status": "waiting", "created_at": "2020-01-01T00:00:00Z"}
+        _, log = self.run_job("OPEN", runs=[self.PASSED, held])
+        self.assertIn("Run 'Deploy' on head has been waiting since 2020-01-01T00:00:00Z", log)
+
+    def test_a_run_started_a_moment_ago_is_not_called_out(self):
+        fresh = {**self.RUNNING, "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        _, log = self.run_job("OPEN", runs=[self.PASSED, fresh])
+        self.assertNotIn("has been", log)
+
     def test_a_red_job_in_a_green_run_arms_nothing(self):
         _, log = self.run_job("OPEN", job="failure")
         self.assertIn("did not pass: ci (failure)", log)
@@ -209,9 +243,9 @@ class ReplacedRun(unittest.TestCase):
         self.assertEqual(self.slept(), 2)
         self.assertEqual(dispatched, ["ci.yml", "tag-release.yml"])
 
-    def test_a_clean_pull_request_that_never_merges_gives_up_after_five_looks(self):
+    def test_a_clean_pull_request_that_never_merges_gives_up_after_three_looks(self):
         _, log = self.run_job("OPEN", merge_state="CLEAN", merge_after=99)
-        self.assertEqual(self.slept(), 4)
+        self.assertEqual(self.slept(), 2)
         self.assertIn("Not merged yet", log)
 
     def test_native_auto_merge_switched_off_says_so_and_ends(self):
@@ -224,8 +258,9 @@ class ReplacedRun(unittest.TestCase):
     def test_every_job_and_the_long_steps_are_bounded(self):
         for name, job in yaml.safe_load(WORKFLOW.read_text())["jobs"].items():
             self.assertLessEqual(job["timeout-minutes"], 5, name)
-        self.assertLessEqual(ENABLE["timeout-minutes"], 3)
-        self.assertLessEqual(DEPLOY["timeout-minutes"], 4)
+        job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["auto-merge"]
+        steps = sum(st.get("timeout-minutes", 0) for st in job["steps"])
+        self.assertLess(steps, job["timeout-minutes"])
 
     def test_the_marker_step_name_is_the_one_the_fleet_reads(self):
         self.assertEqual(MARKER["name"], "Checks still running, will be run again")

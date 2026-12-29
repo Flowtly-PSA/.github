@@ -74,19 +74,23 @@ outright, at its latest attempt, so a draft-era run or a superseded one is not t
 with no workflow run is refused too. A red check refuses with a warning; a
 re-run that turns it green does not re-arm (no `pull_request` event fires), so push again or merge by
 hand. While any run on the head is unfinished (a superseded or late run counts), the job arms
-nothing, logs "Checks still running, will be run again" and ends with a successful step of that name.
+nothing (and disables auto-merge if an earlier head left it armed, as it does on a red check or no run), logs "Checks still running, will be run again" and ends with a successful step of that name.
 `auto-merge-rerun.sh` (flowtly-global `tools/`, called from the fleet's deploy-dispatch sweep) reruns
 that one job, once per head and set of finished runs, when the pull request is still open, not a
-draft, on the same head, and the head's other runs have all finished at least 2 minutes ago. A rerun
+draft, on the same head, and the head's other runs have all finished at least 2 minutes ago. A run held
+unfinished for 6 hours (an approval gate) is called out in the log; nothing merges until it finishes. A
+new pull request with no workflow run at all on its head yet (CI not created) is refused with a warning
+and is not rerun: push again or reopen it. A rerun
 keeps write rights for its token but carries the first run's event payload (probed 2026-12-29,
-.github#34), so the job reads draft state, head and merge state live and never from the payload. Only GitHub Actions jobs are seen: commit statuses and other apps' check runs are out of scope,
+.github#34), so the job reads draft state, head, base branch and merge state live and never from the payload; a pull
+request retargeted since then meets the rules of its new base. Only GitHub Actions jobs are seen: commit statuses and other apps' check runs are out of scope,
 because callers grant no `checks: read`. Where the base branch has a merge queue, it arms nothing
 and exits with a notice: armed with `GITHUB_TOKEN`, the queue entry belongs to `github-actions[bot]`,
 GitHub starts no `merge_group` run for it, and it holds the head of the queue until the check timeout
 (flowtly-app-backend#9225). A person queues those pull requests.
 
-No job of this workflow runs longer than 5 minutes (`timeout-minutes: 5`; the arming step 3, the
-deploy step 4) and none holds a runner while CI runs. Where the repository has not switched native
+No job of this workflow runs longer than 5 minutes (`timeout-minutes: 5`; the arming and the
+deploy steps 2 each) and none holds a runner while CI runs. Where the repository has not switched native
 auto-merge on, the log says so and the job ends green. It runs on the isolated `ci-control-merge`
 pool so it cannot occupy the general runners. Self-hosted execution adds no GitHub-hosted runner
 minutes.
@@ -118,7 +122,7 @@ deploy-named ones (`*deploy*`, `*publish*`, `*release*`), so a deploy that gates
 check-run finds it queued (Flowtly-PSA/.github#14). A merge made with `GITHUB_TOKEN` creates no push
 run, so without this step the default branch moves and production does not
 (flowtly-orchestration#947). It looks only when a deploy-named workflow would run; a pull request that
-deploys nothing gets no dispatch at all. It waits for the merge (up to about 2 minutes) only for a
+deploys nothing gets no dispatch at all. It waits for the merge (up to about a minute) only for a
 pull request that was CLEAN or HAS_HOOKS when armed, which merges within seconds. Any other state
 (BLOCKED on a review, BEHIND) merges later, when the job has ended, and nothing dispatches its deploy
 from here: the fleet's `deploy-dispatch-sweep.sh` is what starts it. A run that finds the pull request

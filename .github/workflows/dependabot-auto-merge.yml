@@ -52,7 +52,7 @@ jobs:
     # runners whose checks this job awaits. These workers have gh, Python 3 and
     # PyYAML, and separate service memory/CPU limits.
     runs-on: ${{ fromJSON(inputs.runner-labels) }}
-    # No job waits for CI (.github#27). The only wait left is the last step's, about 2 minutes, for a
+    # No job waits for CI (.github#27). The only wait left is the last step's, about a minute, for a
     # merge that lands at once. Runner choice is controlled by the caller.
     timeout-minutes: 5
     concurrency:
@@ -83,7 +83,7 @@ jobs:
       - name: Enable auto-merge
         id: enable
         if: github.event.action != 'converted_to_draft'
-        timeout-minutes: 3
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -122,9 +122,12 @@ jobs:
           # The event payload can be older than the pull request: never arm a draft, and disarm one
           # that a reordered run left armed.
           # Assigned first so that an API failure fails the step (set -e) instead of reading empty.
-          live=$(gh pr view "$PR_URL" --json isDraft,autoMergeRequest \
-            --jq '[.isDraft, (.autoMergeRequest != null)] | map(tostring) | join(" ")')
-          read -r draft armed <<< "$live"
+          # The base is read live too: a rerun carries the first run's payload, and a pull request
+          # retargeted since then must meet the merge queue and required-check rules of its NEW base.
+          live=$(gh pr view "$PR_URL" --json isDraft,autoMergeRequest,baseRefName \
+            --jq '[.isDraft, (.autoMergeRequest != null), .baseRefName] | map(tostring) | join(" ")')
+          read -r draft armed BASE <<< "$live"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           if [ "$draft" = true ]; then
             [ "$armed" = true ] && gh pr merge --disable-auto "$PR_URL"
             echo "::notice::Skipping auto-merge: the pull request is a draft."
@@ -228,6 +231,25 @@ jobs:
           # Every call is an assignment, so an API failure fails the step and nothing is armed. A
           # push, a draft conversion or a reopen cancels this run (concurrency above).
           [ -n "${head_sha:-}" ] || head_sha=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          # Read the pull request's state BEFORE the runs: a merged pull request has nothing to arm,
+          # and a replacement run that finds it merged must follow the merge for its deploy whatever
+          # is still running (flowtly-global#1205, #33). Arm only one that is open and ready.
+          live=$(gh pr view "$PR_URL" --json state,isDraft,mergeStateStatus --jq '[.state, .isDraft, .mergeStateStatus] | map(tostring) | join(" ")')
+          read -r state draft merge_state <<< "$live"
+          # Already merged: auto-merge was on when this run replaced another one, or this is a rerun
+          # that comes after the merge. The replaced run is gone, so the step below has to follow
+          # this merge. It decides who merged and whether anything is due; a pull request closed
+          # unmerged stops here.
+          if [ "$state" = MERGED ]; then
+            echo "::notice::The pull request is already merged; checking whether a deploy is due."
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$state" != OPEN ] || [ "$draft" = true ]; then
+            echo "::notice::Skipping auto-merge: the pull request is no longer open and ready ($state, draft $draft)."
+            exit 0
+          fi
           self_wf=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)
           bad='^(failure|cancelled|timed_out|startup_failure|action_required)$'
           runs=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$head_sha&per_page=100" \
@@ -242,14 +264,27 @@ jobs:
           red=$(awk -F '\t' -v bad="$bad" '$3 ~ bad { printf "%s (%s); ", $4, $3 }' <<< "$judged")
           if [ -z "$red" ]; then
             # Any run still unfinished, a superseded or late one included (a workflow_run follow-up).
-            if [ -n "$(awk -F '\t' 'NF && $2 != "completed"' <<< "$runs")" ]; then
+            unfinished=$(awk -F '\t' 'NF && $2 != "completed" { print $6 " (" $2 ") since " $5 }' <<< "$runs")
+            if [ -n "$unfinished" ]; then
+              # A pull request armed on an earlier head stays armed after a push: disarm it, the
+              # new head is not green yet.
+              [ "$armed" = true ] && gh pr merge --disable-auto "$PR_URL"
               echo "pending=true" >> "$GITHUB_OUTPUT"
-              echo "::notice::Checks still running on $head_sha, will be run again: nothing armed, and this job does not wait for them."
+              echo "::notice::Checks still running on $head_sha, will be run again: nothing armed, and this job does not wait for them. Unfinished: $(paste -sd';' <<< "$unfinished")"
+              # A run held at an approval gate (waiting, queued) never finishes by itself, and this
+              # job would say "still running" for ever. Say so once it has been unfinished for 6 hours.
+              while IFS='|' read -r rstatus rcreated rname; do
+                rsince=$(date -d "$rcreated" +%s 2>/dev/null) || continue
+                if [ $(( $(date +%s) - rsince )) -gt 21600 ]; then
+                  echo "::warning::Run '$rname' on $head_sha has been $rstatus since $rcreated (6 hours or more): is it waiting for an approval? Nothing merges until it finishes."
+                fi
+              done < <(awk -F '\t' 'NF && $2 != "completed" { print $2 "|" $5 "|" $6 }' <<< "$runs")
               exit 0
             fi
           fi
           if [ -z "$ids" ]; then
-            echo "::warning::Skipping auto-merge: no workflow ran on $head_sha, so there is no CI result to arm on."
+            [ "$armed" = true ] && gh pr merge --disable-auto "$PR_URL"
+            echo "::warning::Skipping auto-merge: no workflow ran on $head_sha, so there is no CI result to arm on (CI not created yet on a new pull request? push again or reopen it)."
             exit 0
           fi
           # Every job of a verdict run, at its latest attempt: a job that failed under
@@ -263,25 +298,8 @@ jobs:
             done
           fi
           if [ -n "$red" ]; then
+            [ "$armed" = true ] && gh pr merge --disable-auto "$PR_URL"
             echo "::warning::Skipping auto-merge: a check on $head_sha did not pass: ${red%; }. Fix it and push, or merge by hand; a re-run does not re-arm."
-            exit 0
-          fi
-          # Arm only a pull request that is still open and ready, read live.
-          live=$(gh pr view "$PR_URL" --json state,isDraft,mergeStateStatus --jq '[.state, .isDraft, .mergeStateStatus] | map(tostring) | join(" ")')
-          read -r state draft merge_state <<< "$live"
-          # Already merged: auto-merge was on when this run replaced another one, or this is a rerun
-          # that comes after the merge, and the merge landed before this run read the pull request
-          # (flowtly-global#1205). The replaced run is gone, so the step below has to follow this
-          # merge. It decides who merged and whether anything is due; a pull request closed
-          # unmerged stops here.
-          if [ "$state" = MERGED ]; then
-            echo "::notice::The pull request merged while this run waited for CI; checking whether a deploy is due."
-            echo "merged=true" >> "$GITHUB_OUTPUT"
-            echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$state" != OPEN ] || [ "$draft" = true ]; then
-            echo "::notice::Skipping auto-merge: the pull request is no longer open and ready ($state, draft $draft)."
             exit 0
           fi
           # UNSTABLE: required checks pass but some other check is pending or not passing. GitHub
@@ -328,7 +346,6 @@ jobs:
               echo "::warning::Skipping auto-merge: the direct merge of $head_sha was refused (above). Merge by hand."
               exit 0
             fi
-            echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
             echo "enabled=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -345,7 +362,6 @@ jobs:
             exit 1
           fi
           echo "merge_state=$merge_state" >> "$GITHUB_OUTPUT"
-          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       # THE MERGE ABOVE SHIPS NOTHING ON ITS OWN (flowtly-orchestration#947). Auto-merge was enabled
@@ -375,11 +391,12 @@ jobs:
 
       - name: Deploy after the merge
         if: steps.enable.outputs.enabled == 'true' || steps.enable.outputs.merged == 'true'
-        timeout-minutes: 4
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BASE: ${{ github.event.pull_request.base.ref }}
+          # Read live by the arming step, like the head: a rerun carries the first run's payload.
+          BASE: ${{ steps.enable.outputs.base }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           # Read live by the step above: a rerun carries the first run's payload, which names an
@@ -485,12 +502,12 @@ jobs:
           fi
 
           # Look for the merge, and wait for it only when it is about to land: a pull request that was
-          # CLEAN when armed (or merged already) merges within seconds, so wait up to about 2 minutes.
+          # CLEAN when armed (or merged already) merges within seconds, so wait up to about a minute.
           # Any other state waits on something this job does not wait for (.github#27): its merge by
           # GITHUB_TOKEN then starts no deploy, and the fleet's deploy-dispatch-sweep.sh is what
           # starts it. A later push cancels this run (concurrency above).
           tries=1
-          case "${ARMED_STATE:-}" in CLEAN|HAS_HOOKS) tries=5; echo "Waiting up to 2 minutes for the merge: it was $ARMED_STATE when armed." ;; esac
+          case "${ARMED_STATE:-}" in CLEAN|HAS_HOOKS) tries=3; echo "Waiting up to 1 minute for the merge: it was $ARMED_STATE when armed." ;; esac
           merged_sha=""
           for i in $(seq 1 "$tries"); do
             read -r state merged_by sha < <(gh pr view "$PR_URL" --json state,mergedBy,mergeCommit \

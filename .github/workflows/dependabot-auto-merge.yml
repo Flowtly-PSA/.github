@@ -52,7 +52,7 @@ jobs:
     # runners whose checks this job awaits. These workers have gh, Python 3 and
     # PyYAML, and separate service memory/CPU limits.
     runs-on: ${{ fromJSON(inputs.runner-labels) }}
-    # No job waits for CI (.github#27). The only wait left is the last step's, about a minute, for a
+    # No job waits for CI (.github#27). The only wait left is the last step's, about 20 seconds, for a
     # merge that lands at once. Runner choice is controlled by the caller.
     timeout-minutes: 5
     concurrency:
@@ -272,7 +272,9 @@ jobs:
               echo "pending=true" >> "$GITHUB_OUTPUT"
               echo "::notice::Checks still running on $head_sha, will be run again: nothing armed, and this job does not wait for them. Unfinished: $(paste -sd';' <<< "$unfinished")"
               # A run held at an approval gate (waiting, queued) never finishes by itself, and this
-              # job would say "still running" for ever. Say so once it has been unfinished for 6 hours.
+              # job would say "still running" for ever. Say so once it has been unfinished for 6 hours. This
+              # runs only when the job runs (a push, a reopen); auto-merge-rerun.sh reports a stuck run on
+              # its own pass, because it never reruns while a run is unfinished.
               while IFS='|' read -r rstatus rcreated rname; do
                 rsince=$(date -d "$rcreated" +%s 2>/dev/null) || continue
                 if [ $(( $(date +%s) - rsince )) -gt 21600 ]; then
@@ -502,12 +504,12 @@ jobs:
           fi
 
           # Look for the merge, and wait for it only when it is about to land: a pull request that was
-          # CLEAN when armed (or merged already) merges within seconds, so wait up to about a minute.
+          # CLEAN when armed (or merged already) merges within seconds, so look up to three times, 10 seconds apart, and leave the rest of the step for the dispatch.
           # Any other state waits on something this job does not wait for (.github#27): its merge by
           # GITHUB_TOKEN then starts no deploy, and the fleet's deploy-dispatch-sweep.sh is what
           # starts it. A later push cancels this run (concurrency above).
           tries=1
-          case "${ARMED_STATE:-}" in CLEAN|HAS_HOOKS) tries=3; echo "Waiting up to 1 minute for the merge: it was $ARMED_STATE when armed." ;; esac
+          case "${ARMED_STATE:-}" in CLEAN|HAS_HOOKS) tries=3; echo "Looking for the merge for up to 20 seconds: it was $ARMED_STATE when armed." ;; esac
           merged_sha=""
           for i in $(seq 1 "$tries"); do
             read -r state merged_by sha < <(gh pr view "$PR_URL" --json state,mergedBy,mergeCommit \
@@ -516,7 +518,7 @@ jobs:
               MERGED) merged_sha="$sha"; break ;;
               CLOSED) echo "::notice::Closed without merging; nothing to deploy."; exit 0 ;;
             esac
-            [ "$i" -lt "$tries" ] && sleep 30
+            [ "$i" -lt "$tries" ] && sleep 10
           done
           if [ -z "$merged_sha" ]; then
             echo "::notice::Not merged yet, and this job does not wait longer; no deploy dispatched from here. The fleet's deploy-dispatch-sweep.sh covers a HEAD left without a deploy run."

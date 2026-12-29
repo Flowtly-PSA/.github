@@ -261,6 +261,10 @@ class ReplacedRun(unittest.TestCase):
         job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["auto-merge"]
         steps = sum(st.get("timeout-minutes", 0) for st in job["steps"])
         self.assertLess(steps, job["timeout-minutes"])
+        # The deploy step must keep most of its own budget for the dispatch after the merge look.
+        tries = int(re.search(r"tries=(\d+);", DEPLOY["run"])[1])
+        nap = int(re.search(r"sleep (\d+)", DEPLOY["run"])[1])
+        self.assertLessEqual((tries - 1) * nap, DEPLOY["timeout-minutes"] * 60 * 0.25)
 
     def test_the_marker_step_name_is_the_one_the_fleet_reads(self):
         self.assertEqual(MARKER["name"], "Checks still running, will be run again")

@@ -122,7 +122,7 @@ deploy-named ones (`*deploy*`, `*publish*`, `*release*`), so a deploy that gates
 check-run finds it queued (Flowtly-PSA/.github#14). A merge made with `GITHUB_TOKEN` creates no push
 run, so without this step the default branch moves and production does not
 (flowtly-orchestration#947). It looks only when a deploy-named workflow would run; a pull request that
-deploys nothing gets no dispatch at all. It waits for the merge (up to about a minute) only for a
+deploys nothing gets no dispatch at all. It waits for the merge (three looks, 10 seconds apart) only for a
 pull request that was CLEAN or HAS_HOOKS when armed, which merges within seconds. Any other state
 (BLOCKED on a review, BEHIND) merges later, when the job has ended, and nothing dispatches its deploy
 from here: the fleet's `deploy-dispatch-sweep.sh` is what starts it. A run that finds the pull request

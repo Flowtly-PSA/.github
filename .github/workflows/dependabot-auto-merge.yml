@@ -1,9 +1,10 @@
 # Reusable: enable auto-merge (squash) on Dependabot minor and patch updates, and on every
 # non-draft pull request a trusted author (write access or more, read live) opens from a branch of the
 # same repository, except steward/* branches and promotions (a `preprod` or `promote/*` head,
-# which /flowtly:release merges as a merge commit). It arms only after every workflow run on the
-# head has finished with no failed, cancelled or timed-out job, because GitHub's auto-merge waits for
-# required checks only. Converting a pull request to draft disables its auto-merge. Every setting
+# which /flowtly:release merges as a merge commit). It arms GitHub's native auto-merge and ends: it
+# never waits for CI, and no job runs longer than 5 minutes (.github#27). It refuses to arm while a
+# workflow run on the head has already failed, because GitHub's auto-merge waits for required checks
+# only; a non-required check that fails after arming is not seen. Converting a pull request to draft disables its auto-merge. Every setting
 # lives here; callers only wire the pull_request event. See WORKFLOWS.md.
 # The file keeps its old name because every caller and the `auto-merge / auto-merge` check use it.
 name: Auto-merge
@@ -46,14 +47,14 @@ jobs:
           && (github.event.action == 'converted_to_draft'
               || (github.event.pull_request.draft == false
                   && github.event.pull_request.user.type != 'Bot')))
-    # Polling waits belong on the restricted merge-control pool, not the general
-    # runners whose checks this job awaits. These API-only workers have gh,
-    # Python 3 and PyYAML, and separate service memory/CPU limits.
+    # API-only work belongs on the restricted merge-control pool, not the general
+    # runners. These workers have gh, Python 3 and PyYAML, and separate service
+    # memory/CPU limits.
     runs-on: ${{ fromJSON(inputs.runner-labels) }}
-    # Most of this is waiting: for CI to finish before arming, then for the merge so the deploy can
-    # follow it (see the last step). Each wait is bounded to about an hour.
-    # Runner choice is controlled by the caller.
-    timeout-minutes: 130
+    # The job arms and ends. The only wait left is the last step's short one for a merge that lands
+    # at once. A control runner is never held for CI (.github#27). Runner choice is controlled by
+    # the caller.
+    timeout-minutes: 5
     concurrency:
       group: dependabot-auto-merge-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -126,6 +127,15 @@ jobs:
           if [ "$draft" = true ]; then
             [ "$armed" = true ] && gh pr merge --disable-auto "$PR_URL"
             echo "::notice::Skipping auto-merge: the pull request is a draft."
+            exit 0
+          fi
+
+          # Native auto-merge is a repository setting. Where it is off, say so and end: this job
+          # never waits for a merge by hand. Only an explicit false counts; an unreadable value is
+          # left to the arming call, which reports the same refusal below.
+          allow=$(gh api "repos/$REPO" --jq '.allow_auto_merge')
+          if [ "$allow" = false ]; then
+            echo "::notice::Skipping auto-merge: native auto-merge is not switched on in $REPO (Settings, General, Allow auto-merge). Nothing armed, nothing to wait for."
             exit 0
           fi
 
@@ -202,50 +212,27 @@ jobs:
 
           # GitHub's auto-merge waits only for REQUIRED checks: any other check that fails after it
           # is armed does not stop the merge (the hole flowtly-plugin#214, merged by hand with a red
-          # non-required check, brought to light). So on both paths, arm only once every workflow run on the head has completed and
-          # no job failed, was cancelled or timed out, as steward's merge.py refuses a red check. Each
-          # workflow is judged per event by its newest run that did not skip outright, at its latest
-          # attempt, so a draft-era skip, a run superseded by a newer one, or a re-run attempt is not
-          # the verdict; a push run and a pull_request run of one workflow are both judged. This
-          # workflow's own runs are left out. A red run ends the wait at once.
-          # Commit statuses and other apps' check runs are not seen (callers grant no checks:read).
-          # Every call is an assignment, so an API failure fails the step and nothing is armed. A
-          # push, a draft conversion or a reopen cancels this wait (concurrency above).
+          # non-required check, brought to light). This job no longer waits for CI to finish, because
+          # a waiter held a control runner for up to an hour (.github#27). It reads the runs on the
+          # head once and refuses to arm when one has already failed, as steward's merge.py refuses a
+          # red check. A check that fails later and is not required is not seen: GitHub's own
+          # auto-merge decides from then on. Each workflow is judged per event by its newest run that
+          # did not skip outright, so a draft-era skip or a superseded run is not the verdict; this
+          # workflow's own runs are left out. Commit statuses and other apps' check runs are not seen
+          # (callers grant no checks:read). Every call is an assignment, so an API failure fails the
+          # step and nothing is armed.
           [ -n "${head_sha:-}" ] || head_sha=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid)
           self_wf=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)
-          # Done when nothing is running in two polls in a row with the same runs, so a run created a
-          # moment late (a workflow_run follow-up) is still waited for.
           bad='^(failure|cancelled|timed_out|startup_failure|action_required)$'
-          prev="-"
-          deadline=$((SECONDS + 60 * 60))
-          while :; do
-            runs=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$head_sha&per_page=100" \
-              --jq ".workflow_runs[] | select(.workflow_id != $self_wf)
-                    | [.id, .status, (.conclusion // \"\"), \"\(.workflow_id) \(.event)\", .created_at, .name] | @tsv")
-            # The verdict runs: per workflow and event, the newest one that did not skip outright.
-            judged=$(jq -nRr '[inputs | split("\t") | select(length == 6)
-                | {id: (.[0] | tonumber), s: .[1], c: .[2], k: .[3], at: .[4], n: .[5]}]
-              | group_by(.k) | map(map(select(.c != "skipped")) | max_by([.at, .id]) // empty)
-              | .[] | [.id, .s, .c, .n] | @tsv' <<< "$runs")
-            ids=$(awk '{ print $1 }' <<< "$runs" | sort)
-            red=$(awk -F '\t' -v bad="$bad" '$3 ~ bad { printf "%s (%s); ", $4, $3 }' <<< "$judged")
-            [ -n "$red" ] && break
-            if [ -z "$(awk 'NF && $2 != "completed"' <<< "$runs")" ]; then
-              [ "$ids" = "$prev" ] && break
-              prev=$ids
-            else
-              prev="-"
-            fi
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::warning::Skipping auto-merge: CI on $head_sha did not finish within an hour. Push again to retry, or merge by hand."
-              exit 0
-            fi
-            sleep 30
-          done
-          if [ -z "$ids" ]; then
-            echo "::warning::Skipping auto-merge: no workflow ran on $head_sha, so there is no CI result to arm on."
-            exit 0
-          fi
+          runs=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$head_sha&per_page=100" \
+            --jq ".workflow_runs[] | select(.workflow_id != $self_wf)
+                  | [.id, .status, (.conclusion // \"\"), \"\(.workflow_id) \(.event)\", .created_at, .name] | @tsv")
+          judged=$(jq -nRr '[inputs | split("\t") | select(length == 6)
+              | {id: (.[0] | tonumber), s: .[1], c: .[2], k: .[3], at: .[4], n: .[5]}]
+            | group_by(.k) | map(map(select(.c != "skipped")) | max_by([.at, .id]) // empty)
+            | .[] | [.id, .s, .c, .n] | @tsv' <<< "$runs")
+          red=$(awk -F '\t' -v bad="$bad" '$3 ~ bad { printf "%s (%s); ", $4, $3 }' <<< "$judged")
+          running=$(awk -F '\t' 'NF && $2 != "completed" { n++ } END { print n + 0 }' <<< "$judged")
           # Every job of a verdict run, at its latest attempt: a job that failed under
           # continue-on-error leaves its run green but its check red.
           if [ -z "$red" ]; then
@@ -260,12 +247,14 @@ jobs:
             echo "::warning::Skipping auto-merge: a check on $head_sha did not pass: ${red%; }. Fix it and push, or merge by hand; a re-run does not re-arm."
             exit 0
           fi
-          # The wait can be long: arm only a pull request that is still open and ready.
+          echo "Workflow runs on $head_sha still running: $running. GitHub's auto-merge waits for the required checks."
+          # Arm only a pull request that is still open and ready.
           live=$(gh pr view "$PR_URL" --json state,isDraft,mergeStateStatus --jq '[.state, .isDraft, .mergeStateStatus] | map(tostring) | join(" ")')
           read -r state draft merge_state <<< "$live"
-          # Merged during the wait: auto-merge was already on when this run replaced another one. The
-          # replaced run is gone, so the step below has to follow this merge (flowtly-global#1205). It
-          # decides who merged and whether anything is due; a pull request closed unmerged stops here.
+          # Already merged: auto-merge was on when this run replaced another one, and the merge
+          # landed before this run started (flowtly-global#1205). The replaced run is gone, so the
+          # step below has to follow this merge. It decides who merged and whether anything is due;
+          # a pull request closed unmerged stops here.
           if [ "$state" = MERGED ]; then
             echo "::notice::The pull request merged while this run waited for CI; checking whether a deploy is due."
             echo "merged=true" >> "$GITHUB_OUTPUT"
@@ -281,17 +270,22 @@ jobs:
           #
           # THE PENDING CHECK IS USUALLY THIS JOB (.github#21). While this step runs,
           # `auto-merge / auto-merge` is itself an in-progress, non-required check run on the head.
-          # The wait above leaves its own workflow out, so it sees all green, but mergeStateStatus
+          # The read above leaves its own workflow out, so it sees all green, but mergeStateStatus
           # does not. Skipping on every UNSTABLE (#20) therefore left green PRs unmerged: nine in
           # the first ten hours across four repositories.
           #
-          # So decide what the gate can see. Every Actions job on the head was verified green
-          # above. Commit statuses must be readable and all `success`. Other apps' check runs are
+          # So decide what the gate can see. With no run still going on the head, every Actions
+          # job on it was verified green above; with one still going, GitHub cannot arm (it
+          # refuses an UNSTABLE pull request) and this job does not wait for it. Commit statuses must be readable and all `success`. Other apps' check runs are
           # checked when this token can read them (callers grant no checks:read, and none exist in
           # the org, sampled 2026-11-14). When all of that holds, the pending check is this job, and
           # a direct merge pinned to the checked head does not go over a red check, which is what
           # this gate exists to prevent (flowtly-plugin#214). Anything else keeps the warning.
           if [ "$merge_state" = UNSTABLE ]; then
+            if [ "$running" -gt 0 ]; then
+              echo "::warning::Skipping auto-merge: the pull request is UNSTABLE while $running workflow run(s) on $head_sha are still going, and GitHub cannot arm an unstable pull request. Push again to retry, or merge by hand once they pass."
+              exit 0
+            fi
             # Callers grant no statuses:read either, so this read usually fails (helpers#779/#780 were
             # skipped that way, 2026-11-14). Unreadable is not "pending": no repository in the org has a
             # commit-status producer (none on the last 3 PRs of every repository, 2026-11-14), and every
@@ -323,9 +317,20 @@ jobs:
             exit 0
           fi
 
-          # Pin the head that was checked: a push in between fails this step.
-          gh pr merge --auto --squash ${head_sha:+--match-head-commit "$head_sha"} "$PR_URL"
+          # Pin the head that was checked: a push in between fails this step. The merge state is
+          # kept for the last step: a pull request that is mergeable now merges within seconds, any
+          # other waits on CI and is not waited for.
+          if ! arm_out=$(gh pr merge --auto --squash ${head_sha:+--match-head-commit "$head_sha"} "$PR_URL" 2>&1); then
+            if grep -qi 'auto.merge is not allowed' <<< "$arm_out"; then
+              echo "::notice::Skipping auto-merge: native auto-merge is not switched on in $REPO (Settings, General, Allow auto-merge). Nothing armed, nothing to wait for."
+              exit 0
+            fi
+            echo "$arm_out" >&2
+            exit 1
+          fi
+          echo "merge_state=$merge_state" >> "$GITHUB_OUTPUT"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "Native auto-merge armed on $head_sha (merge state $merge_state); it merges when the required checks pass. This job ends here."
 
       # THE MERGE ABOVE SHIPS NOTHING ON ITS OWN (flowtly-orchestration#947). Auto-merge was enabled
       # with GITHUB_TOKEN, so the merge is made by github-actions[bot], and GitHub creates no workflow
@@ -354,6 +359,7 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ARMED_STATE: ${{ steps.enable.outputs.merge_state }}
         run: |
           set -uo pipefail
 
@@ -427,7 +433,7 @@ jobs:
           out("TRIGGERS", disp)
           PY
 
-          # Waiting holds a billed runner until the merge, so wait only when a deploy workflow would
+          # A wait holds a runner until the merge, so wait only when a deploy workflow would
           # run: the rule below, on this pull request's files, at the base and at the head. Anything
           # it cannot read or decide counts as "would run". A pull request that deploys nothing gets
           # no CI dispatch either: CI on the default branch matters here only to a deploy gated on it.
@@ -452,20 +458,25 @@ jobs:
             echo "Waiting for the merge, because of: $(printf '%s\n' "$due" | sort -u | paste -sd' ')"
           fi
 
-          # Wait for the merge. A later push to the pull request cancels this run (concurrency
-          # above), and the run that replaces it waits instead.
+          # Look for the merge, and wait for it only when it is about to land: a pull request that was
+          # mergeable when armed (or merged already) is merged within seconds. One that waits on CI
+          # is not waited for, because the wait held a control runner for up to an hour (.github#27).
+          # Its merge by GITHUB_TOKEN then starts no deploy, and the fleet's deploy-dispatch.sh is the
+          # one thing that starts it. A later push cancels this run (concurrency above).
+          tries=1
+          case "${ARMED_STATE:-}" in CLEAN|HAS_HOOKS) tries=5 ;; esac
           merged_sha=""
-          for _ in $(seq 1 110); do
+          for i in $(seq 1 "$tries"); do
             read -r state merged_by sha < <(gh pr view "$PR_URL" --json state,mergedBy,mergeCommit \
               --jq '[.state, (.mergedBy.login // "-"), (.mergeCommit.oid // "-")] | join(" ")') || true
             case "${state:-}" in
               MERGED) merged_sha="$sha"; break ;;
               CLOSED) echo "::notice::Closed without merging; nothing to deploy."; exit 0 ;;
             esac
-            sleep 30
+            [ "$i" -lt "$tries" ] && sleep 30
           done
           if [ -z "$merged_sha" ]; then
-            echo "::warning::Not merged within the wait; no deploy dispatched. The fleet's deploy-dispatch.sh covers a HEAD left without a deploy run."
+            echo "::notice::Not merged yet; GitHub's auto-merge will merge it when the required checks pass, and no deploy is dispatched from here. The fleet's deploy-dispatch.sh covers a HEAD left without a deploy run."
             exit 0
           fi
           # Only a GITHUB_TOKEN merge suppresses the push run. A person or a merge queue merging it

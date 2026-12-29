@@ -66,22 +66,26 @@ it also refuses a pull request that is already mergeable while a check on its he
 skipped while it was a draft); the next push arms it.
 
 GitHub's auto-merge waits only for required checks, so a non-required check that fails after arming
-would not stop the merge. The job therefore arms only once every workflow run on the head has
-finished (up to about an hour) and none of its jobs failed, was cancelled or timed out, as steward's
+would not stop the merge. The job reads the workflow runs on the head once, at arm time, and refuses
+when one has already failed, was cancelled or timed out, or has a job that did, as steward's
 `merge.py` refuses a red check. Each workflow is judged per event by its newest run that did not skip
-outright, at its latest attempt, so a draft-era run or a superseded one is not the verdict. A head
-with no workflow run is refused too. A red check refuses with a warning; a
+outright, at its latest attempt, so a draft-era run or a superseded one is not the verdict. It does
+not wait for runs still going (.github#27): a non-required check that fails after arming is no
+longer seen, and GitHub's own auto-merge decides from then on. A red check refuses with a warning; a
 re-run that turns it green does not re-arm (no `pull_request` event fires), so push again or merge by
-hand. Only GitHub Actions jobs are seen: commit statuses and other apps' check runs are out of scope,
+hand. A pull request that is UNSTABLE while runs on its head are still going cannot be armed by
+GitHub, and is refused with a warning; push again to retry. Only GitHub Actions jobs are seen: commit
+statuses and other apps' check runs are out of scope,
 because callers grant no `checks: read`. Where the base branch has a merge queue, it arms nothing
 and exits with a notice: armed with `GITHUB_TOKEN`, the queue entry belongs to `github-actions[bot]`,
 GitHub starts no `merge_group` run for it, and it holds the head of the queue until the check timeout
 (flowtly-app-backend#9225). A person queues those pull requests.
 
-Every pull request it handles holds a runner while its CI runs, and an armed one keeps
-it until the merge, up to about an hour more, when a deploy workflow would run on the merge (below).
-These waits use the isolated `ci-control-merge` pool so they cannot occupy the general runners
-whose checks they await. Self-hosted execution adds no GitHub-hosted runner minutes.
+The job arms GitHub's native auto-merge and ends. No job of it runs longer than 5 minutes
+(`timeout-minutes: 5`), and it never holds a runner while CI runs or while the merge waits for it
+(.github#27). Where the repository has not switched native auto-merge on, the log says so and the
+job ends green. It runs on the isolated `ci-control-merge` pool so it cannot occupy the general
+runners. Self-hosted execution adds no GitHub-hosted runner minutes.
 
 The organization pool has two services on the existing marketing host, each with a 512 MiB
 memory soft limit, 1 GiB hard limit, 128 MiB swap cap and half a CPU quota. They carry neither
@@ -102,21 +106,23 @@ could already merge a green pull request by hand. It does make that silent: a pu
 an armed pull request merges on green without the author seeing it. Where that is not acceptable,
 require approving reviews on the base branch; auto-merge then waits for them.
 
-The repository must allow auto-merge (Settings, General, "Allow auto-merge"), or the merge step
-fails.
+The repository must allow auto-merge (Settings, General, "Allow auto-merge"); where it does not, the
+job says so in its log and ends without arming.
 
-After enabling auto-merge the job waits (up to about an hour) for the merge, then dispatches each
-workflow the push would have run: CI workflows first, then the deploy-named ones (`*deploy*`,
-`*publish*`, `*release*`), so a deploy that gates on its commit's CI check-run finds it queued
-(Flowtly-PSA/.github#14). A merge made with `GITHUB_TOKEN` creates no push run, so without this step
-the default branch moves and production does not (flowtly-orchestration#947). It waits only when a
-deploy-named workflow would run; a pull request that deploys nothing gets no dispatch at all.
-A push after auto-merge was switched on replaces the waiting run; when the pull request merges while
-the new run still waits for CI, that run does the dispatch.
+After arming, the job looks for the merge and dispatches each workflow the push would have run: CI
+workflows first, then the deploy-named ones (`*deploy*`, `*publish*`, `*release*`), so a deploy that
+gates on its commit's CI check-run finds it queued (Flowtly-PSA/.github#14). A merge made with
+`GITHUB_TOKEN` creates no push run, so without this step the default branch moves and production does
+not (flowtly-orchestration#947). It looks only when a deploy-named workflow would run; a pull request
+that deploys nothing gets no dispatch at all. It waits (about 2 minutes) only for a pull request that
+was mergeable when armed, which merges within seconds. A pull request that waits on CI merges after the
+job has ended, and nothing dispatches its deploy from here: the fleet's `deploy-dispatch.sh` is the
+one thing that starts it. A push after auto-merge was switched on replaces the run; when the pull
+request already merged by then, the new run does the dispatch.
 `workflow_dispatch` is exempt from that rule, so every workflow that runs on a push to the default
-branch, CI included, must declare `workflow_dispatch:` among its triggers. Without it, auto-merge still works and the run log carries
-a warning naming what is missing. The caller must grant `actions: write`: without it the job cannot
-read the head's workflow runs and arms nothing.
+branch, CI included, must declare `workflow_dispatch:` among its triggers. Without it, auto-merge still
+works and the run log carries a warning naming what is missing. The caller must grant `actions: write`:
+without it the job cannot read the head's workflow runs and arms nothing.
 
 A dispatch is not always a replay of the push. A workflow whose dispatch does something its push does
 not, such as flowtly-app-backend's `infra-gcp.yml` (plans on push, applies the whole Terraform root on

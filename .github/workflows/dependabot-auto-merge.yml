@@ -101,7 +101,7 @@ jobs:
           if [ "$DEPENDABOT" != true ]; then
             perm=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission)
             case "$perm" in
-              admin|write) ;;
+              admin|write|none) ;;
               *)
                 echo "::notice::Skipping auto-merge: '$AUTHOR' has '$perm' permission on $REPO, not write."
                 exit 0

@@ -33,8 +33,9 @@ first, *faster runs* second.
 3. **Skip drafts:** `if: github.event.pull_request.draft == false` (plus a
    `workflow_dispatch` escape hatch) on each job.
 
-4. **Cache dependencies.** `actions/setup-node@v4` with `cache: npm`, and `npm ci`
-   (never `npm install`). Cache Playwright/Cypress browser binaries with
+4. **Dependencies.** `npm ci` (never `npm install`). No `cache: npm` on our runners,
+   unless `npm ci` is slow there and you measured that the cache pays: its upload
+   often took longer than the install. Cache Playwright/Cypress browser binaries with
    `actions/cache@v4` on `~/.cache/ms-playwright`.
 
 5. **`paths:` / `paths-ignore:` filters — but ONLY on non-required checks.** A

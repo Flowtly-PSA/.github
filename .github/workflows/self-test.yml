@@ -1,5 +1,5 @@
-# Tests the shared checks in actions/: first on repositories and pull requests made up at run time,
-# then through `uses:` on this pull request itself.
+# Tests the shared checks in actions/ and the workflows here: first on repositories and pull requests
+# made up at run time, then the checks through `uses:` on this pull request itself.
 name: Shared checks self-test
 
 on:
@@ -24,6 +24,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: shellcheck actions/*/*.sh
+      # The shared workflows merge and deploy in every caller at @main, so a change to one is linted here.
+      - name: actionlint
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSL -o actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  actionlint.tar.gz" | sha256sum -c -
+          tar -xzf actionlint.tar.gz -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
       - run: python3 -m unittest discover -s tests -v
 
   this-pull-request:

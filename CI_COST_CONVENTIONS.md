@@ -35,7 +35,8 @@ first, *faster runs* second.
 
 4. **Dependencies.** `npm ci` (never `npm install`). No `cache: npm` on our runners,
    unless `npm ci` is slow there and you measured that the cache pays: its upload
-   often took longer than the install. Cache Playwright/Cypress browser binaries with
+   often took longer than the install. Where `package.json` names a
+   `packageManager`, `setup-node` caches by itself: set `package-manager-cache: false`. Cache Playwright/Cypress browser binaries with
    `actions/cache@v4` on `~/.cache/ms-playwright`.
 
 5. **`paths:` / `paths-ignore:` filters — but ONLY on non-required checks.** A
@@ -73,7 +74,7 @@ first, *faster runs* second.
 
 - [ ] `pull_request` trigger (not bare `push`), draft-skipped
 - [ ] `concurrency` + `cancel-in-progress: true` (false only for deploys)
-- [ ] `npm ci` + dependency & browser caching
+- [ ] `npm ci`, browser caching, no `cache: npm` on our runners unless measured
 - [ ] No path filter on a *required* check
 - [ ] Not re-running something another workflow already does
 - [ ] Crons at the slowest acceptable cadence; paused if downstream is down

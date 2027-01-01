@@ -85,6 +85,24 @@ class Evaluator(unittest.TestCase):
             "another branch wins over paths": ([push("branches: [preprod]\npaths: ['src/**']\n")], self.NO),
         })
 
+    def test_a_question_mark_is_zero_or_one_of_the_character_before_it(self):
+        jsx = push("paths: ['web/*.jsx?']\n")
+        unknown = ("UNKNOWN paths pattern", "DISPATCHABLE")
+        self.check({
+            "without the character": ([jsx, ["web/page.js"]], self.YES),
+            "with it": ([jsx, ["web/page.jsx"]], self.YES),
+            "another character": ([jsx, ["web/page.jsy"]], self.NO),
+            "two of them": ([jsx, ["web/page.jsxx"]], self.NO),
+            "a branch": ([push("branches: ['mains?']\n")], self.YES),
+            "after a star": ([push("paths: ['web/*?']\n"), ["web/a"]], unknown),
+            "after a double star": ([push("paths: ['**/?a']\n"), ["a"]], unknown),
+            "nothing before it": ([push("paths: ['?a']\n"), ["a"]], unknown),
+            "after a backslash": ([push("paths: ['a\\\\?']\n"), ["a"]], unknown),
+            "twice": ([push("paths: ['ab??']\n"), ["a"]], unknown),
+            "a path with none is read as before": ([push("paths: ['web/page.js']\n"), ["web/page.js"]], self.YES),
+            "and stays literal": ([push("paths: ['web/page.js']\n"), ["web/page.j"]], self.NO),
+        })
+
     def test_opting_out_of_the_dispatch(self):
         mark = "  # auto-merge: do-not-dispatch (a dispatch applies)\n"
         self.check({

@@ -432,7 +432,10 @@ jobs:
                   elif c == "*":
                       if p[i+1:i+2] == "*": o.append(".*"); i += 1
                       else: o.append("[^/]*")
-                  elif c == "?": o.append("[^/]")
+                  elif c == "?":
+                      # Zero or one of the character before it; no literal one there is unknown.
+                      if not o or p[i-1] in "*?\\\0": return None
+                      o[-1] += "?"
                   else: o.append(re.escape(c))
                   i += 1
               return "".join(o)

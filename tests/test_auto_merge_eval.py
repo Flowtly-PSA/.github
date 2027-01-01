@@ -97,6 +97,7 @@ class Evaluator(unittest.TestCase):
             "after a star": ([push("paths: ['web/*?']\n"), ["web/a"]], unknown),
             "after a double star": ([push("paths: ['**/?a']\n"), ["a"]], unknown),
             "nothing before it": ([push("paths: ['?a']\n"), ["a"]], unknown),
+            "after a backslash": ([push("paths: ['a\\\\?']\n"), ["a"]], unknown),
             "twice": ([push("paths: ['ab??']\n"), ["a"]], unknown),
             "a path with none is read as before": ([push("paths: ['web/page.js']\n"), ["web/page.js"]], self.YES),
             "and stays literal": ([push("paths: ['web/page.js']\n"), ["web/page.j"]], self.NO),

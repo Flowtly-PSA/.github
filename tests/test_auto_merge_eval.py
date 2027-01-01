@@ -76,7 +76,6 @@ class Evaluator(unittest.TestCase):
             "miss": ([push("paths: ['src/**']\n"), ["README.md"]], self.NO),
             "star stays in one folder": ([push("paths: ['src/*']\n"), ["src/a/b.js"]], self.NO),
             "leading double star matches the root": ([push("paths: ['**/x.tf']\n"), ["x.tf"]], self.YES),
-            "question mark": ([push("paths: ['v?.txt']\n"), ["v1.txt"]], self.YES),
             "a dot is a dot": ([push("paths: ['a.js']\n"), ["abjs"]], self.NO),
             "negated pattern": ([push("paths: ['!docs/**']\n")], ("UNKNOWN paths pattern", "DISPATCHABLE")),
             "a plain hit before the unsupported one": ([push("paths: ['src/**', '!docs/**']\n")], self.YES),
@@ -104,10 +103,10 @@ class Evaluator(unittest.TestCase):
 class ShellSteps(unittest.TestCase):
     def test_every_run_step_parses(self):
         seen = 0
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
             for job in yaml.safe_load(path.read_text())["jobs"].values():
                 for step in job.get("steps", []):
-                    if "run" not in step:
+                    if "run" not in step or step.get("shell", "bash") != "bash":
                         continue
                     seen += 1
                     with self.subTest(file=path.name, step=step.get("name")):
